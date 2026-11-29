@@ -19,12 +19,12 @@
 // Pure-Dart (vector_math + dart:math + dart:typed_data only) so it is
 // reachable under `dart test`.
 
+// ignore_for_file: implementation_imports
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:dart3d/src/scene_model.dart';
 import 'package:vector_math/vector_math.dart';
-
-import 'scene_model.dart';
 
 // ---------------------------------------------------------------------------
 // Storage — the structure-of-arrays live set with swap-with-last kill.
