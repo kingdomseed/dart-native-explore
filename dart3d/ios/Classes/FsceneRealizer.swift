@@ -33,7 +33,8 @@ enum FsceneRealizer {
     ///   forward instead of the manifest's stale stage being
     ///   re-decoded on top of it.
     static func realize(manifest: Data, into host: SceneViewHost,
-                        preserveStage: Bool = false) {
+                        preserveStage: Bool = false,
+                        preserveBakedShadowCaches: Bool = false) {
         guard let json = try? JSONSerialization.jsonObject(with: manifest)
                 as? [String: Any] else {
             d3Log("loadScene: manifest is not a JSON object"); return
@@ -47,8 +48,10 @@ enum FsceneRealizer {
         // mutating the rendered scene in its own update callback is
         // the sanctioned window.
         host.beginSceneReset()
-        let ctx = Context(host: host, formatVersion: version,
-                          scene: host.scene ?? SCNScene())
+        let ctx = Context(
+            host: host, formatVersion: version,
+            scene: host.scene ?? SCNScene(),
+            preserveBakedShadowCaches: preserveBakedShadowCaches)
         // W12: the installing document re-declares its component
         // joints — drop the previous document's registrations so a
         // re-install never duplicates them.
@@ -148,6 +151,8 @@ enum FsceneRealizer {
         /// The default currently in force — the declared default, or
         /// a mesh material the rebase rule adopted.
         var defaultMaterial: SCNMaterial?
+        var defaultMaterialSource: (key: UInt64, isSnapshotClone: Bool)?
+        weak var appliedGeometry: SCNGeometry?
         /// False while the target node/geometry hasn't resolved — the
         /// landing retries re-attempt it.
         var resolved = false
@@ -193,7 +198,10 @@ enum FsceneRealizer {
     /// `vec3`/`quat`/`weights` are populated by kind; `times` is f32
     /// seconds widened to Double.
     struct DecodedChannel {
-        enum Kind { case translation, rotation, scale, weights }
+        enum Kind: String {
+            case translation, rotation, scale, weights
+            case materialBaseColor, lightIntensity, cameraFovRadiansY
+        }
         var target: UInt64
         var targetName: String?
         var kind: Kind
@@ -202,6 +210,143 @@ enum FsceneRealizer {
         var quat: [simd_quatf] = []
         var weights: [Float] = []
         var targetCount = 0
+        var propertyValues: [simd_float4] = []
+    }
+
+    struct AnimationChannelDefinition {
+        let target: UInt64
+        let targetName: String?
+        let kind: DecodedChannel.Kind
+        let timeline: UInt64
+        let keyframes: UInt64
+    }
+
+    struct AnimationDefinition {
+        let name: String
+        let channels: [AnimationChannelDefinition]
+
+        init?(_ json: [String: Any]) {
+            var parsed: [AnimationChannelDefinition] = []
+            if let ordinary = json["channels"], !(ordinary is [Any]) { return nil }
+            if let properties = json["d3:properties"], !(properties is [Any]) { return nil }
+            var endpoints = Set<String>()
+            for (isProperty, entries) in [
+                (false, json["channels"] as? [Any] ?? []),
+                (true, json["d3:properties"] as? [Any] ?? [])
+            ] {
+                for entry in entries {
+                    guard let c = entry as? [String: Any],
+                          let spelling = c[isProperty ? "kind" : "property"] as? String,
+                          let kind = DecodedChannel.Kind(rawValue: spelling)
+                    else { return nil }
+                    let targetField: String
+                    switch kind {
+                    case .translation, .rotation, .scale, .weights:
+                        guard !isProperty else { return nil }
+                        targetField = "target"
+                    case .materialBaseColor:
+                        guard isProperty else { return nil }
+                        targetField = "material"
+                    case .lightIntensity, .cameraFovRadiansY:
+                        guard isProperty else { return nil }
+                        targetField = "node"
+                    }
+                    guard let token = c[targetField] as? String,
+                          let target = D3Wire.localIdKey(token),
+                          let timeline = c["timeline"] as? String,
+                          let t = D3Wire.localIdKey(timeline),
+                          let keyframes = c["keyframes"] as? String,
+                          let k = D3Wire.localIdKey(keyframes) else { return nil }
+                    if isProperty {
+                        guard Set(c.keys) == Set(["kind", targetField, "timeline", "keyframes"]),
+                              endpoints.insert("\(spelling).\(target)").inserted
+                        else { return nil }
+                    }
+                    parsed.append(AnimationChannelDefinition(
+                        target: target, targetName: c["targetName"] as? String,
+                        kind: kind, timeline: t, keyframes: k))
+                }
+            }
+            name = json["name"] as? String ?? ""
+            channels = parsed
+        }
+    }
+
+    final class MaterialColorOwner {
+        let material: SCNMaterial
+        let rest: simd_float4
+        var effective: simd_float4
+        var animationBound = false
+        let sprite: Bool
+        let supportsAnimation: Bool
+
+        init(_ material: SCNMaterial, color: [Double], sprite: Bool,
+             supportsAnimation: Bool) {
+            self.material = material
+            rest = simd_float4(color.map(Float.init))
+            effective = rest
+            self.sprite = sprite
+            self.supportsAnimation = supportsAnimation
+            apply(rest)
+        }
+
+        func apply(_ value: simd_float4) {
+            effective = value
+            material.setValue(SCNVector4(value.x, value.y, value.z, value.w),
+                forKey: sprite ? "d3SpriteTint" : "d3BaseColorFactor")
+        }
+
+        func copyFactor(to copy: SCNMaterial) {
+            copy.setValue(SCNVector4(effective.x, effective.y, effective.z, effective.w),
+                forKey: sprite ? "d3SpriteTint" : "d3BaseColorFactor")
+        }
+    }
+
+    final class LightIntensityOwner {
+        let light: SCNLight
+        let rest: Float
+        var effective: Float
+        var animationBound = false
+        let declarationCount: Int
+
+        init(_ light: SCNLight, intensity: Double, declarationCount: Int) {
+            self.light = light
+            rest = Float(intensity)
+            effective = rest
+            self.declarationCount = declarationCount
+            apply(rest)
+        }
+
+        func apply(_ value: Float) {
+            effective = value
+            switch light.type {
+            case .directional: light.intensity = CGFloat(Double(value) * 1000 / .pi)
+            case .area: light.intensity = CGFloat(value) * 1000
+            default: light.intensity = CGFloat(value)
+            }
+        }
+    }
+
+    final class CameraFovOwner {
+        let camera: SCNCamera
+        let rest: Float
+        var effective: Float
+        var animationBound = false
+        let declarationCount: Int
+
+        init(_ camera: SCNCamera, fov: Double, declarationCount: Int) {
+            self.camera = camera
+            rest = Float(fov)
+            effective = rest
+            self.declarationCount = declarationCount
+            apply(rest)
+        }
+
+        func apply(_ value: Float) {
+            effective = value
+            camera.projectionDirection = .vertical
+            camera.fieldOfView = CGFloat(Double(value) * 180 / .pi)
+        }
     }
 
     /// A decoded `animations` entry (W11): the channels plus
@@ -441,9 +586,17 @@ enum FsceneRealizer {
         let host: SceneViewHost
         let formatVersion: Int
         let scene: SCNScene
+        let preserveBakedShadowCaches: Bool
         var nodes: [UInt64: SCNNode] = [:]
         var geometries: [UInt64: SCNGeometry] = [:]
         var materials: [UInt64: SCNMaterial] = [:]
+        var materialColorOwners: [UInt64: MaterialColorOwner] = [:]
+        var lightIntensityOwners: [UInt64: LightIntensityOwner] = [:]
+        var cameraFovOwners: [UInt64: CameraFovOwner] = [:]
+        var shadowCatcherConfigurations:
+            [UInt64: ShadowCatcherConfiguration] = [:]
+        var shadowCatcherBindings:
+            [UInt64: [ShadowCatcherMaterialBinding]] = [:]
         var textures: [UInt64: DecodedTexture] = [:]
         var environments: [UInt64: [String: Any]] = [:]
         var payloadSpecs: [UInt64: PayloadSpec] = [:]
@@ -541,7 +694,7 @@ enum FsceneRealizer {
         /// ops (`upsertSkin`, `upsertAnimation`, `upsertPayload`)
         /// re-decode a single entry out of these, like `resourceDefs`.
         var skinDefs: [UInt64: [String: Any]] = [:]
-        var animDefs: [UInt64: [String: Any]] = [:]
+        var animDefs: [UInt64: AnimationDefinition] = [:]
 
         /// Set on surgical contexts (seeded from live registries): node
         /// lookups fall back to `host.nodesById`. Manifest decode leaves
@@ -660,16 +813,25 @@ enum FsceneRealizer {
         /// camera lands on the real scene. The `SCNScene()` default
         /// only backs a pre-setup call where the view has none yet.
         init(host: SceneViewHost, formatVersion: Int,
-             scene: SCNScene = SCNScene()) {
+             scene: SCNScene = SCNScene(),
+             preserveBakedShadowCaches: Bool = false) {
             self.host = host
             self.formatVersion = formatVersion
             self.scene = scene
+            self.preserveBakedShadowCaches = preserveBakedShadowCaches
         }
 
         func installScene() {
             host.install(scene: scene, nodes: nodes,
                          resources: (geometries: geometries,
                                      materials: materials,
+                                     materialColorOwners: materialColorOwners,
+                                     lightIntensityOwners: lightIntensityOwners,
+                                     cameraFovOwners: cameraFovOwners,
+                                     shadowCatcherConfigurations:
+                                        shadowCatcherConfigurations,
+                                     shadowCatcherBindings:
+                                        shadowCatcherBindings,
                                      textures: textures,
                                      defs: resourceDefs,
                                      payloadSpecs: payloadSpecs,
@@ -707,6 +869,8 @@ enum FsceneRealizer {
                          dynamicBodies: dynamicBodyKeys,
                          colliderIndices: colliderIndexByKey,
                          formatVersion: formatVersion,
+                         preserveBakedShadowCaches:
+                            preserveBakedShadowCaches,
                          stage: (json: stageJSON, exposure: stageExposure,
                                  toneMap: stageToneMap,
                                  effects: stageEffects,
@@ -1457,6 +1621,24 @@ enum FsceneRealizer {
                         extents: SIMD3(Float(e[0]), Float(e[1]),
                                        Float(e[2])),
                         debugColors: d3Bool(p["debugColors"]) == true))
+            case "wedge":
+                let size = d3Vec3(p["size"]) ?? [1, 1, 1]
+                return GeometryFactory.makeGeometry(
+                    GeometryFactory.wedge(
+                        SIMD3(Float(size[0]), Float(size[1]), Float(size[2]))))
+            case "ring":
+                let innerRadius = Float(d3Double(p["innerRadius"]) ?? 0.25)
+                let outerRadius = Float(d3Double(p["outerRadius"]) ?? 0.5)
+                guard innerRadius >= 0, outerRadius > 0,
+                      innerRadius < outerRadius else {
+                    d3Log("ring: requires 0 <= innerRadius < outerRadius")
+                    return nil
+                }
+                return GeometryFactory.makeGeometry(
+                    GeometryFactory.ring(
+                        innerRadius: innerRadius,
+                        outerRadius: outerRadius,
+                        segments: max(3, seg(p, "segments", 32))))
             case "sphere":
                 return GeometryFactory.makeGeometry(
                     GeometryFactory.sphere(
@@ -1524,6 +1706,17 @@ enum FsceneRealizer {
                     GeometryFactory.disc(
                         radius: Float(d3Double(p["radius"]) ?? 0.5),
                         segments: seg(p, "segments", 32)))
+            case "extrude":
+                guard let pts = d3PointList(p["points"]), pts.count >= 2,
+                      let profile = d3ProfileList(p["profile"]),
+                      profile.count >= 3 else {
+                    d3Log("extrude: needs at least two path points and three profile points")
+                    return nil
+                }
+                return GeometryFactory.makeGeometry(
+                    GeometryFactory.extrude(
+                        pts, profile: profile, stations: stations(p),
+                        caps: d3Bool(p["caps"]) != false))
             case "tube":
                 guard let pts = d3PointList(p["points"]), pts.count >= 2
                 else {
@@ -1594,6 +1787,19 @@ enum FsceneRealizer {
             for e in list {
                 guard let p = d3Vec3(e), p.count >= 3 else { return nil }
                 out.append(SIMD3(Float(p[0]), Float(p[1]), Float(-p[2])))
+            }
+            return out
+        }
+
+        func d3ProfileList(_ v: Any?) -> [SIMD2<Float>]? {
+            guard let list = d3List(v) else { return nil }
+            var out: [SIMD2<Float>] = []
+            out.reserveCapacity(list.count)
+            for item in list {
+                guard let point = d3Vec2(item), point.count >= 2 else {
+                    return nil
+                }
+                out.append(SIMD2(Float(point[0]), Float(point[1])))
             }
             return out
         }
@@ -1753,6 +1959,120 @@ enum FsceneRealizer {
             for mk in materialConsumers.keys {
                 materialConsumers[mk]?.removeAll { $0 === geometry }
             }
+            dropShadowCatcherBindings(geometry)
+        }
+
+        func dropShadowCatcherBindings(_ geometry: SCNGeometry) {
+            for key in shadowCatcherBindings.keys {
+                shadowCatcherBindings[key]?.removeAll {
+                    $0.geometry === geometry
+                }
+            }
+        }
+
+        func recordShadowCatcherBinding(
+            key: UInt64,
+            node: SCNNode,
+            geometry: SCNGeometry,
+            material: SCNMaterial,
+            materialIndex: Int,
+            isSnapshotClone: Bool
+        ) {
+            guard resourceDefs[key]?["type"] as? String == "shadowCatcher"
+            else { return }
+            let bindings = shadowCatcherBindings[key] ?? []
+            if bindings.contains(where: {
+                $0.geometry === geometry && $0.materialIndex == materialIndex
+            }) { return }
+            shadowCatcherBindings[key] = bindings + [
+                ShadowCatcherMaterialBinding(
+                    node: node, geometry: geometry, material: material,
+                    materialIndex: materialIndex,
+                    isSnapshotClone: isSnapshotClone)
+            ]
+        }
+
+        func registerCurrentShadowCatcherConsumers(
+            key: UInt64, previousMaterial: SCNMaterial
+        ) {
+            let consumerGeometryIds = Set(
+                (materialConsumers[key] ?? []).map(ObjectIdentifier.init))
+            guard !consumerGeometryIds.isEmpty else { return }
+            scene.rootNode.enumerateHierarchy { targetNode, _ in
+                guard let geometry = targetNode.geometry,
+                      consumerGeometryIds.contains(ObjectIdentifier(geometry))
+                else { return }
+                let ownerNode: SCNNode
+                let primitiveIndex: Int
+                if let name = targetNode.name,
+                   name.hasPrefix("d3prim:"),
+                   let index = Int(name.dropFirst("d3prim:".count)),
+                   let parent = targetNode.parent {
+                    ownerNode = parent
+                    primitiveIndex = index
+                } else {
+                    ownerNode = targetNode
+                    primitiveIndex = 0
+                }
+                guard let nodeKey = host.nodesById.first(where: {
+                    $0.value === ownerNode
+                })?.key else { return }
+                let hasVariantOwner = variantComponents.values.contains {
+                    $0.bindings.contains {
+                        $0.nodeKey == nodeKey
+                            && $0.primitive == primitiveIndex
+                    }
+                }
+                let hasActiveLodOwner = lods[nodeKey].map {
+                    $0.ownsRenderable && !$0.suspended
+                } ?? false
+                guard !hasVariantOwner, !hasActiveLodOwner else { return }
+                let isDoubleSidedInstance =
+                    primitiveIndex == 0
+                    && d3Bool(instancesProps[nodeKey]?["doubleSided"]) == true
+                for (materialIndex, material) in geometry.materials.enumerated() {
+                    let isSnapshotClone = material !== previousMaterial
+                    guard material === previousMaterial
+                        || (isDoubleSidedInstance
+                            && materialIndex == 0 && isSnapshotClone)
+                    else { continue }
+                    recordShadowCatcherBinding(
+                        key: key, node: targetNode, geometry: geometry,
+                        material: material, materialIndex: materialIndex,
+                        isSnapshotClone: isSnapshotClone)
+                }
+            }
+        }
+
+        func rebindShadowCatcherMaterial(_ key: UInt64,
+                                        to material: SCNMaterial) {
+            for binding in shadowCatcherBindings[key] ?? [] {
+                guard let geometry = binding.geometry,
+                      geometry.materials.indices.contains(binding.materialIndex),
+                      geometry.materials[binding.materialIndex] === binding.material
+                else { continue }
+                let rebound: SCNMaterial
+                if binding.isSnapshotClone {
+                    rebound = material.copy() as! SCNMaterial
+                    materialColorOwners[key]?.copyFactor(to: rebound)
+                    rebound.isDoubleSided = binding.material.isDoubleSided
+                } else {
+                    rebound = material
+                }
+                var materials = geometry.materials
+                materials[binding.materialIndex] = rebound
+                geometry.materials = materials
+                binding.material = rebound
+            }
+        }
+
+        func refreshLiveCatcherMaterialReference(
+            _ key: UInt64, old: SCNMaterial, new: SCNMaterial
+        ) {
+            for binding in shadowCatcherBindings[key] ?? []
+            where !binding.isSnapshotClone && binding.material === old {
+                binding.material = new
+            }
         }
 
         func decodeProcMesh(key: UInt64, node: SCNNode,
@@ -1783,6 +2103,10 @@ enum FsceneRealizer {
             }
             if let ref = d3Ref(p["material"]), let m = materials[ref] {
                 geometry.materials = [m]
+                recordShadowCatcherBinding(
+                    key: ref, node: node, geometry: geometry,
+                    material: m, materialIndex: 0,
+                    isSnapshotClone: false)
                 let existing = materialConsumers[ref] ?? []
                 if !existing.contains(where: { $0 === geometry }) {
                     materialConsumers[ref] = existing + [geometry]
@@ -1797,6 +2121,9 @@ enum FsceneRealizer {
                 host.retire(old)
             }
             node.geometry = geometry
+            if shape == "billboard" {
+                node.castsShadow = geometry.firstMaterial?.name != "d3.sprite"
+            }
             if let t = host.pendingColliderShapes.removeValue(forKey: key) {
                 let s = derivedShape(node, t, "deferred")
                 if let body = node.physicsBody, body.physicsShape == nil {
@@ -2035,14 +2362,21 @@ enum FsceneRealizer {
                 // don't propagate (the payload-geometry contract doc
                 // records the limitation).
                 let bound: SCNMaterial
+                var isSnapshotClone = false
                 if doubleSided && !m.isDoubleSided,
                    let clone = m.copy() as? SCNMaterial {
+                    materialColorOwners[ref]?.copyFactor(to: clone)
                     clone.isDoubleSided = true
                     bound = clone
+                    isSnapshotClone = true
                 } else {
                     bound = m
                 }
                 geometry.materials = [bound]
+                recordShadowCatcherBinding(
+                    key: ref, node: node, geometry: geometry,
+                    material: bound, materialIndex: 0,
+                    isSnapshotClone: isSnapshotClone)
                 let existing = materialConsumers[ref] ?? []
                 if !existing.contains(where: { $0 === geometry }) {
                     materialConsumers[ref] = existing + [geometry]
@@ -2079,49 +2413,107 @@ enum FsceneRealizer {
             }
         }
 
-        /// Realizes one `material` resource. Factor properties decode
-        /// first; each texture slot then replaces its property's
-        /// `contents` — a texture-backed `SCNMaterialProperty` never
-        /// multiplies a color factor, so factor×texture is baked into
-        /// the pixels (`bakeFactor`). A slot whose texture is
-        /// unresolved keeps the factor-only contents (the deferred
-        /// lane's fallback) and records a consumer binding so a later
-        /// `upsertResource`/`upsertPayload` rebinds it.
         func decodeMaterial(_ key: UInt64, _ r: [String: Any]) {
+            materialColorOwners.removeValue(forKey: key)
             let m = SCNMaterial()
             let type = r["type"] as? String ?? "physicallyBased"
             if type == "shadowCatcher" {
-                // W24 dart3d extension — upstream's
-                // ShadowCatcherMaterial 'live' mode: the surface
-                // draws only the shadow it receives (transparent
-                // where lit). SceneKit's .shadowOnly is the native
-                // equivalent; the caught shadow takes each light's
-                // shadowColor (per-light, default black at 50%) —
-                // the material-level shadowColor/shadowIntensity/
-                // aoStrength/softness/fade*/mode knobs have no
-                // per-material analog and log once. Depth writes
-                // stay on, matching upstream's depth-prepass join.
-                m.lightingModel = .shadowOnly
                 let props = r["properties"] as? [String: Any] ?? [:]
+                let authoredMode = d3String(props["mode"])
+                    ?? props["mode"] as? String ?? "live"
+                let mode: ShadowCatcherConfiguration.Mode
+                if authoredMode == "baked" {
+                    mode = .baked
+                    m.lightingModel = .constant
+                    m.diffuse.contents = UIColor.clear
+                    m.blendMode = .alpha
+                    m.transparencyMode = .aOne
+                    m.writesToDepthBuffer = true
+                    m.readsFromDepthBuffer = true
+                } else {
+                    mode = .live
+                    m.lightingModel = .shadowOnly
+                    if authoredMode != "live" {
+                        host.logOnce("w24.catcher.mode.\(authoredMode)",
+                            "shadowCatcher mode '\(authoredMode)' unknown; "
+                            + "using live")
+                    }
+                }
+                let softness = d3Double(props["softness"])
+                    ?? (props["softness"] as? NSNumber)?.doubleValue ?? 0
+                shadowCatcherConfigurations[key] =
+                    ShadowCatcherConfiguration(mode: mode,
+                                               softness: softness)
+                m.name = "d3.shadowCatcher:\(key)"
                 if d3Bool(props["doubleSided"]) == true {
                     m.isDoubleSided = true
                 }
                 for field in ["shadowColor", "shadowIntensity",
-                              "aoStrength", "softness",
-                              "fadeStart", "fadeEnd", "mode"]
+                              "aoStrength", "fadeStart", "fadeEnd"]
                 where props[field] != nil {
                     host.logOnce("w24.catcher.\(field)",
                         "shadowCatcher '\(field)' unsupported on "
-                        + "SceneKit's shadowOnly — the light's "
-                        + "shadowColor drives the catch")
+                        + "SceneKit; captured RGBA values drive the "
+                        + "baked footprint")
                 }
+                if mode == .live, props["softness"] != nil {
+                    host.logOnce("w24.catcher.liveSoftness",
+                        "shadowCatcher live softness unsupported on "
+                        + "SceneKit's shadowOnly material")
+                }
+                materials[key] = m
+                return
+            }
+            shadowCatcherConfigurations.removeValue(forKey: key)
+            if type == "d3:sprite" {
+                let props = r["properties"] as? [String: Any] ?? [:]
+                let additive = d3String(props["blendMode"]) == "additive"
+                m.name = "d3.sprite"
+                m.lightingModel = .constant
+                m.isDoubleSided = true
+                m.readsFromDepthBuffer = true
+                m.writesToDepthBuffer = false
+                m.blendMode = additive ? .add : .alpha
+                // SceneKit's .add also adds alpha; preserve destination coverage.
+                m.colorBufferWriteMask = additive ? [.red, .green, .blue] : .all
+                m.transparencyMode = .aOne
+                m.diffuse.contents = UIColor.white
+                let tint = d3ColorComponents(props["baseColor"])
+                    ?? [1, 1, 1, 1]
+                materialColorOwners[key] = MaterialColorOwner(m, color: tint,
+                    sprite: true, supportsAnimation: true)
+                m.setValue(0.0, forKey: "d3SpriteSourcePremultiplied")
+                // SceneKit's transparent modifier requires premultiplied RGB.
+                m.shaderModifiers = [.geometry: """
+                    #pragma varyings
+                    float4 d3SpriteColor;
+                    #pragma body
+                    out.d3SpriteColor = _geometry.color;
+                    _geometry.color = float4(1.0);
+                    """, .fragment: """
+                    #pragma arguments
+                    float4 d3SpriteTint;
+                    float d3SpriteSourcePremultiplied;
+                    #pragma transparent
+                    #pragma body
+                    float4 c = _surface.diffuse * d3SpriteTint
+                        * in.d3SpriteColor;
+                    float weight = d3SpriteSourcePremultiplied > 0.5
+                        ? d3SpriteTint.a * in.d3SpriteColor.a : c.a;
+                    _output.color = float4(c.rgb * weight, c.a);
+                    """]
+                if props["baseColorTexture"] != nil {
+                    applyTextureSlot(m, materialKey: key,
+                                     slot: "baseColorTexture")
+                }
+                warnUnhandledMaterialProps(key, props)
                 materials[key] = m
                 return
             }
             m.lightingModel = type == "unlit"
                 ? .constant : .physicallyBased
             let props = r["properties"] as? [String: Any] ?? [:]
-            if let c = d3Color(props["baseColor"]) { m.diffuse.contents = c }
+            m.diffuse.contents = UIColor.white
             if let v = d3Double(props["metallic"]) {
                 m.metalness.contents = NSNumber(value: v)
             }
@@ -2196,7 +2588,8 @@ enum FsceneRealizer {
             // once). `unlit` skips extensions the way the importer
             // drops them.
             if type != "unlit" {
-                decodeMaterialExtensions(m, key, props)
+                decodeMaterialExtensions(m, key, props,
+                    alphaBlended: (alphaMode ?? "opaque").lowercased() == "blend")
                 for slot in ["clearcoatTexture",
                              "clearcoatRoughnessTexture",
                              "clearcoatNormalTexture",
@@ -2207,6 +2600,21 @@ enum FsceneRealizer {
                     applyTextureSlot(m, materialKey: key, slot: slot)
                 }
             }
+            var modifiers = m.shaderModifiers ?? [:]
+            modifiers[.surface] = """
+                #pragma arguments
+                float4 d3BaseColorFactor;
+                #pragma body
+                _surface.diffuse *= d3BaseColorFactor;
+                """ + "\n" + (modifiers[.surface] ?? "")
+            if (alphaMode ?? "opaque").lowercased() == "blend" {
+                let fragment = modifiers[.fragment] ?? ""
+                modifiers[.fragment] = "#pragma transparent\n" + fragment
+            }
+            m.shaderModifiers = modifiers
+            materialColorOwners[key] = MaterialColorOwner(m,
+                color: d3ColorComponents(props["baseColor"]) ?? [1, 1, 1, 1],
+                sprite: false, supportsAnimation: type == "physicallyBased" || type == "unlit")
             warnUnhandledMaterialProps(key, props)
             materials[key] = m
         }
@@ -2232,7 +2640,7 @@ enum FsceneRealizer {
         /// coat and sheen live on separate mechanisms now and combine
         /// freely on one material.
         func decodeMaterialExtensions(_ m: SCNMaterial, _ key: UInt64,
-                                      _ props: [String: Any]) {
+                                      _ props: [String: Any], alphaBlended: Bool) {
             // KHR_materials_clearcoat → the real coat lobe. Factor
             // contents here are the texture-absent values; the texture
             // slots bind in applyTextureSlot (R×factor → clearCoat,
@@ -2288,7 +2696,8 @@ enum FsceneRealizer {
                     + "normalize(_surface.normal),"
                     + " normalize(_surface.view))),"
                     + " 1.0 + (1.0 - saturate(rough)) * 3.0);\n"
-                    + "_output.color.rgb += tint * rim;"
+                    + "_output.color.rgb += tint * rim"
+                    + (alphaBlended ? " * _output.color.a;" : ";")
                 if !decl.isEmpty {
                     body = "constexpr sampler d3SheenS(filter::linear,"
                         + " mip_filter::linear, address::repeat);\n"
@@ -2398,7 +2807,7 @@ enum FsceneRealizer {
         /// else warn-onces as unhandled — the conformance matrix's
         /// `warn` row.
         static let handledMaterialProps: Set<String> = [
-            "baseColor", "baseColorTexture",
+            "baseColor", "baseColorTexture", "blendMode",
             "metallic", "roughness", "metallicRoughnessTexture",
             "normalTexture", "normalScale",
             "occlusionTexture", "occlusionStrength",
@@ -2437,13 +2846,6 @@ enum FsceneRealizer {
             }
         }
 
-        /// Binds (or rebinds) one texture slot on `m`; `slot` is the
-        /// wire property name (`baseColorTexture`, …). The raw
-        /// properties come back out of `resourceDefs[materialKey]` so a
-        /// rebind redoes the factor×texture bake exactly like the
-        /// manifest pass. An unresolved texture binds the factor-only
-        /// fallback — also the unbind path when an upserted texture
-        /// fails to decode.
         func applyTextureSlot(_ m: SCNMaterial, materialKey: UInt64,
                               slot: String) {
             let props = (resourceDefs[materialKey]?["properties"]
@@ -2456,6 +2858,28 @@ enum FsceneRealizer {
                 list.append(TextureBinding(
                     material: m, materialKey: materialKey, slot: slot))
                 textureConsumers[texKey] = list
+            }
+            if m.name == "d3.sprite", slot == "baseColorTexture" {
+                m.setValue(renderTargets[texKey] == nil ? 0.0 : 1.0,
+                           forKey: "d3SpriteSourcePremultiplied")
+                if let rt = renderTargets[texKey] {
+                    applyRenderTextureSlot(m, rt: rt, slot: slot)
+                } else {
+                    if let tex = textures[texKey] {
+                        bindTextureContents(m.diffuse, tex: tex, baked: nil,
+                            logKey: "material.\(materialKey).sprite.mips")
+                    } else {
+                        m.diffuse.contents = UIColor.white
+                    }
+                    m.diffuse.minificationFilter = .linear
+                    m.diffuse.magnificationFilter = .linear
+                    m.diffuse.wrapS = .clamp
+                    m.diffuse.wrapT = .clamp
+                }
+                applyContentsTransform(m.diffuse,
+                    props["baseColorTextureTransform"],
+                    materialKey: materialKey, slot: slot)
+                return
             }
             // W14: a renderTexture ref binds the live color texture —
             // the slot samples whatever the offscreen passes last drew.
@@ -2472,16 +2896,13 @@ enum FsceneRealizer {
                 if let tex {
                     bindTextureContents(
                         m.diffuse, tex: tex,
-                        baked: bakeFactor(
-                            tex,
-                            color: d3ColorComponents(props["baseColor"]),
-                            rgbOnly: false),
+                        baked: nil,
                         logKey: "material.\(materialKey).diffuse.mips")
                     applyContentsTransform(
                         m.diffuse, transform, materialKey: materialKey,
                         slot: slot)
                 } else {
-                    m.diffuse.contents = d3Color(props["baseColor"])
+                    m.diffuse.contents = UIColor.white
                 }
             case "metallicRoughnessTexture":
                 if let tex {
@@ -2692,14 +3113,6 @@ enum FsceneRealizer {
             }
         }
 
-        /// W14 rt branch of `applyTextureSlot`: binds the render
-        /// target's live `colorTex` as the slot's contents and maps
-        /// the spec's `filter`/`wrap` onto the slot's sampling state.
-        /// `bakeFactor` is SKIPPED — a dynamic texture can't be
-        /// CPU-baked, so the factor isn't multiplied, matching this
-        /// codebase's existing texture-factor rule. For the packed
-        /// metallicRoughness slot both scalar properties take the
-        /// color texture — a live texture has no CPU channel split.
         func applyRenderTextureSlot(_ m: SCNMaterial,
                                     rt: RenderTargetRec, slot: String) {
             // Sheen textures live in the rim modifier's texture2d
@@ -3789,11 +4202,11 @@ enum FsceneRealizer {
             }
             switch type {
             case "mesh":            decodeMesh(key, node, props)
-            case "camera":          decodeCamera(node, props)
-            case "directionalLight": decodeLight(node, props, .directional)
-            case "pointLight":       decodeLight(node, props, .omni)
-            case "spotLight":        decodeLight(node, props, .spot)
-            case "rectAreaLight":    decodeLight(node, props, .area)
+            case "camera":          decodeCamera(key, node, props)
+            case "directionalLight": decodeLight(key, node, props, .directional)
+            case "pointLight":       decodeLight(key, node, props, .omni)
+            case "spotLight":        decodeLight(key, node, props, .spot)
+            case "rectAreaLight":    decodeLight(key, node, props, .area)
             case "particleEmitter":
                 decodeParticleEmitter(key: key, node: node, index: index,
                                       props: props, mesh: false)
@@ -3954,6 +4367,36 @@ enum FsceneRealizer {
             }
         }
 
+        func refreshVariantDefaults(
+            key: UInt64, material: SCNMaterial
+        ) {
+            for componentKey in Array(variantComponents.keys) {
+                guard var component = variantComponents[componentKey]
+                else { continue }
+                for index in component.bindings.indices {
+                    var binding = component.bindings[index]
+                    guard binding.defaultMaterialSource?.key == key,
+                          let previousDefault = binding.defaultMaterial
+                    else { continue }
+                    let replacement: SCNMaterial
+                    if binding.defaultMaterialSource?.isSnapshotClone == true {
+                        replacement = material.copy() as! SCNMaterial
+                        materialColorOwners[key]?.copyFactor(to: replacement)
+                        replacement.isDoubleSided = previousDefault.isDoubleSided
+                    } else {
+                        replacement = material
+                    }
+                    binding.defaultMaterial = replacement
+                    if let geometry = binding.appliedGeometry,
+                       geometry.materials.first === previousDefault {
+                        dropShadowCatcherBindings(geometry)
+                    }
+                    component.bindings[index] = binding
+                }
+                variantComponents[componentKey] = component
+            }
+        }
+
         /// Applies one binding: writes `geometry.materials[primitive]`
         /// with the variant's mapped material, or the binding's default
         /// when the variant has no mapping (or none is selected).
@@ -3974,14 +4417,16 @@ enum FsceneRealizer {
             // prim 0 rides node.geometry; extras park on `d3prim:i`
             // children, each carrying exactly one material slot.
             let geo: SCNGeometry?
+            let targetNode: SCNNode?
             if b.primitive == 0 {
-                geo = node.geometry
+                targetNode = node
+                geo = targetNode?.geometry
             } else {
-                geo = node.childNodes
-                    .first { $0.name == "d3prim:\(b.primitive)" }?
-                    .geometry
+                targetNode = node.childNodes
+                    .first { $0.name == "d3prim:\(b.primitive)" }
+                geo = targetNode?.geometry
             }
-            guard let geo else {
+            guard let geo, let targetNode else {
                 host.logOnce("variant.unresolved.\(b.nodeKey)",
                     "materialsVariants binding: node \(b.nodeKey) or its "
                     + "geometry not live yet; pending")
@@ -3998,6 +4443,7 @@ enum FsceneRealizer {
             if b.defaultMaterial == nil {
                 b.defaultMaterial =
                     b.defaultMaterialKey.flatMap { materials[$0] }
+                b.defaultMaterialSource = b.defaultMaterialKey.map { ($0, false) }
             }
             let variantMats = b.materialsByVariant.values
                 .compactMap { materials[$0] }
@@ -4005,6 +4451,20 @@ enum FsceneRealizer {
                 && current !== b.defaultMaterial
                 && !variantMats.contains(where: { $0 === current }) {
                 b.defaultMaterial = current
+                b.defaultMaterialSource = materials.first {
+                    $0.value === current
+                }.map { ($0.key, false) }
+                if b.defaultMaterialSource == nil,
+                   geo !== b.appliedGeometry, b.primitive == 0,
+                   d3Bool(instancesProps[b.nodeKey]?["doubleSided"]) == true,
+                   let sourceKey = d3Ref(instancesProps[b.nodeKey]?["material"]),
+                   materials[sourceKey]?.isDoubleSided == false,
+                   current.isDoubleSided,
+                   materialConsumers[sourceKey]?.contains(where: {
+                       $0 === geo
+                   }) == true {
+                    b.defaultMaterialSource = (sourceKey, true)
+                }
             }
             let variantKey = variantIndex
                 .flatMap { b.materialsByVariant[$0] }
@@ -4019,9 +4479,21 @@ enum FsceneRealizer {
                 + "selIdx=\(variantIndex.map(String.init) ?? "-") "
                 + "vkey=\(variantKey.map(String.init) ?? "-") "
                 + "vmap=\(b.materialsByVariant.count) target=\(which)")
+            dropShadowCatcherBindings(geo)
             geo.materials[0] = target
+            host.applyBillboardMaterialPolicy(b.nodeKey)
             b.applied = target
+            b.appliedGeometry = geo
             b.resolved = true
+            let materialKey = target === b.defaultMaterial
+                ? b.defaultMaterialSource?.key
+                : materials.first(where: { $0.value === target })?.key
+            if let materialKey {
+                recordShadowCatcherBinding(
+                    key: materialKey, node: targetNode, geometry: geo,
+                    material: target, materialIndex: 0,
+                    isSnapshotClone: target !== materials[materialKey])
+            }
         }
 
         // MARK: Physics
@@ -4718,6 +5190,12 @@ enum FsceneRealizer {
                 guard let ref = primMatKeys[i],
                       let m = materials[ref] else { continue }
                 g.materials = [m]
+                if i == 0 {
+                    recordShadowCatcherBinding(
+                        key: ref, node: node, geometry: g,
+                        material: m, materialIndex: 0,
+                        isSnapshotClone: false)
+                }
                 let existing = materialConsumers[ref] ?? []
                 if !existing.contains(where: { $0 === g }) {
                     materialConsumers[ref] = existing + [g]
@@ -4740,6 +5218,9 @@ enum FsceneRealizer {
                         $0 === child.geometry
                     }
                 }
+                if let geometry = child.geometry {
+                    dropShadowCatcherBindings(geometry)
+                }
                 child.removeFromParentNode()
             }
             for i in 1..<primGeos.count {
@@ -4747,6 +5228,13 @@ enum FsceneRealizer {
                 child.name = "d3prim:\(i)"
                 child.categoryBitMask = node.categoryBitMask
                 node.addChildNode(child)
+                if let ref = primMatKeys[i],
+                   let material = materials[ref] {
+                    recordShadowCatcherBinding(
+                        key: ref, node: child, geometry: primGeos[i],
+                        material: material, materialIndex: 0,
+                        isSnapshotClone: false)
+                }
                 var list = geometryConsumers[primGeoKeys[i]] ?? []
                 if !list.contains(where: { $0 === child }) {
                     list.append(child)
@@ -4884,6 +5372,7 @@ enum FsceneRealizer {
                     for mk in materialConsumers.keys {
                         materialConsumers[mk]?.removeAll { $0 === copy }
                     }
+                    dropShadowCatcherBindings(copy)
                 }
             }
             lods[key] = spec
@@ -4937,6 +5426,7 @@ enum FsceneRealizer {
                 for mk in materialConsumers.keys {
                     materialConsumers[mk]?.removeAll { $0 === old }
                 }
+                dropShadowCatcherBindings(old)
             }
             for (i, g) in geos.enumerated() {
                 let mk = spec.levels[i].matKey
@@ -4945,6 +5435,12 @@ enum FsceneRealizer {
                 }) {
                     materialConsumers[mk] =
                         (materialConsumers[mk] ?? []) + [g]
+                }
+                if let material = materials[mk] {
+                    recordShadowCatcherBinding(
+                        key: mk, node: node, geometry: g,
+                        material: material, materialIndex: 0,
+                        isSnapshotClone: false)
                 }
             }
             spec.geoCopies = geos
@@ -4964,14 +5460,11 @@ enum FsceneRealizer {
             }
         }
 
-        func decodeCamera(_ node: SCNNode, _ p: [String: Any]) {
+        func decodeCamera(_ key: UInt64, _ node: SCNNode, _ p: [String: Any]) {
             let cam = SCNCamera()
-            if let fov = d3Double(p["fovRadiansY"]) {
-                cam.fieldOfView = CGFloat(fov * 180.0 / .pi)
-                // The wire field is vertical (Filament's Fov.VERTICAL
-                // on Android); SCNCamera defaults to horizontal.
-                cam.projectionDirection = .vertical
-            }
+            cameraFovOwners[key] = CameraFovOwner(cam,
+                fov: d3Double(p["fovRadiansY"]) ?? .pi / 3,
+                declarationCount: (cameraFovOwners[key]?.declarationCount ?? 0) + 1)
             if let n = d3Double(p["near"]) { cam.zNear = n }
             if let f = d3Double(p["far"]) { cam.zFar = f }
             if (p["projection"] as? [String: Any])?["s"] as? String == "orthographic" {
@@ -5050,20 +5543,14 @@ enum FsceneRealizer {
             return image
         }
 
-        func decodeLight(_ node: SCNNode, _ p: [String: Any],
+        func decodeLight(_ key: UInt64, _ node: SCNNode, _ p: [String: Any],
                          _ type: SCNLight.LightType) {
             let light = SCNLight()
             light.type = type
             if let c = d3Color(p["color"]) { light.color = c }
-            let intensity = d3Double(p["intensity"])
-            switch type {
-            case .directional:
-                light.intensity = CGFloat((intensity ?? 3) * 1000 / .pi)
-            case .area:
-                light.intensity = CGFloat((intensity ?? 1) * 1000)
-            default:
-                light.intensity = CGFloat(intensity ?? 1)
-            }
+            lightIntensityOwners[key] = LightIntensityOwner(light,
+                intensity: d3Double(p["intensity"]) ?? (type == .directional ? 3 : 1),
+                declarationCount: (lightIntensityOwners[key]?.declarationCount ?? 0) + 1)
             if type != .directional {
                 let range = d3Double(p["range"]) ?? 0
                 light.attenuationStartDistance = 0
@@ -6086,8 +6573,12 @@ enum FsceneRealizer {
             for (id, any) in map {
                 guard let key = D3Wire.localIdKey(id),
                       let def = any as? [String: Any] else { continue }
-                animDefs[key] = def
-                decodeAnimation(key, def)
+                guard let parsed = AnimationDefinition(def) else {
+                    d3Log("animation \(key): malformed metadata; prior definition retained")
+                    continue
+                }
+                animDefs[key] = parsed
+                decodeAnimation(key, parsed)
             }
         }
 
@@ -6101,44 +6592,64 @@ enum FsceneRealizer {
         /// channels carry flattened per-key values — `targetCount` is
         /// `values.count / times.count`, trailing floats that don't
         /// complete a keyframe are dropped (upstream's rule).
-        func decodeAnimation(_ key: UInt64, _ def: [String: Any]) {
-            let name = def["name"] as? String ?? ""
+        func decodeAnimation(_ key: UInt64, _ def: AnimationDefinition) {
             var channels: [DecodedChannel] = []
             var endTime = 0.0
-            var claims = animPayloadKeys[key] ?? []
-            for any in def["channels"] as? [Any] ?? [] {
-                guard let c = any as? [String: Any],
-                      let targetTok = c["target"] as? String,
-                      let target = D3Wire.localIdKey(targetTok)
-                else { continue }
-                var ch = DecodedChannel(
-                    target: target,
-                    targetName: c["targetName"] as? String,
-                    kind: .translation)
-                switch c["property"] as? String {
-                case "rotation": ch.kind = .rotation
-                case "scale":    ch.kind = .scale
-                case "weights":  ch.kind = .weights
-                default:         ch.kind = .translation
-                }
-                guard let tTok = c["timeline"] as? String,
-                      let kTok = c["keyframes"] as? String,
-                      let tPid = D3Wire.localIdKey(tTok),
-                      let kPid = D3Wire.localIdKey(kTok) else {
-                    d3Log("animation \(key): channel missing "
-                        + "timeline/keyframes")
-                    continue
-                }
+            var claims = Set<UInt64>()
+            for (index, c) in def.channels.enumerated() {
+                let tPid = c.timeline, kPid = c.keyframes
                 claims.insert(tPid)
                 claims.insert(kPid)
                 guard let tData = host.payloadStore[tPid],
                       let kData = host.payloadStore[kPid] else {
-                    host.logOnce("anim.\(key).awaiting",
-                        "animation \(key): awaiting channel payloads")
+                    d3Log("animation \(key) channel \(index): pending payloads \(tPid)/\(kPid)")
+                    continue
+                }
+                guard payloadSpecs[tPid]?.encoding == "floats",
+                      payloadSpecs[kPid]?.encoding == "floats",
+                      tData.count % 4 == 0, kData.count % 4 == 0,
+                      payloadSpecs[tPid]?.length.map({ $0 >= 0 && $0 % 4 == 0 }) ?? true,
+                      payloadSpecs[kPid]?.length.map({ $0 >= 0 && $0 % 4 == 0 }) ?? true else {
+                    d3Log("animation \(key) channel \(index): invalid payload metadata \(tPid)/\(kPid)")
                     continue
                 }
                 let times = f32List(tData).map(Double.init)
                 let vals = f32List(kData)
+                guard !times.isEmpty, times.allSatisfy({ $0.isFinite && $0 >= 0 }),
+                      zip(times, times.dropFirst()).allSatisfy({ $0 < $1 }),
+                      vals.allSatisfy({ $0.isFinite }) else {
+                    d3Log("animation \(key) channel \(index): invalid timeline/values \(tPid)/\(kPid)")
+                    continue
+                }
+                var ch = DecodedChannel(target: c.target, targetName: c.targetName, kind: c.kind)
+                let arity: Int
+                switch c.kind {
+                case .materialBaseColor, .rotation: arity = 4
+                case .translation, .scale: arity = 3
+                case .lightIntensity, .cameraFovRadiansY: arity = 1
+                case .weights: arity = vals.count / times.count
+                }
+                let isProperty = c.kind == .materialBaseColor
+                    || c.kind == .lightIntensity || c.kind == .cameraFovRadiansY
+                if isProperty && vals.count != times.count * arity {
+                    d3Log("animation \(key) channel \(index): invalid value arity \(kPid)")
+                    continue
+                }
+                let validDomain: Bool
+                switch c.kind {
+                case .materialBaseColor:
+                    validDomain = vals.enumerated().allSatisfy {
+                        $0.element >= 0 && ($0.offset % 4 != 3 || $0.element <= 1)
+                    }
+                case .lightIntensity: validDomain = vals.allSatisfy { $0 >= 0 }
+                case .cameraFovRadiansY:
+                    validDomain = vals.allSatisfy { $0 > 0 && Double($0) < Double.pi }
+                default: validDomain = true
+                }
+                guard validDomain else {
+                    d3Log("animation \(key) channel \(index): invalid property domain \(kPid)")
+                    continue
+                }
                 switch ch.kind {
                 case .translation:
                     ch.vec3 = (0..<min(times.count, vals.count / 3))
@@ -6164,6 +6675,13 @@ enum FsceneRealizer {
                                     -vals[b], -vals[b + 1],
                                     vals[b + 2]))
                         }
+                case .materialBaseColor:
+                    ch.propertyValues = (0..<times.count).map {
+                        let b = $0 * 4
+                        return simd_float4(vals[b], vals[b + 1], vals[b + 2], vals[b + 3])
+                    }
+                case .lightIntensity, .cameraFovRadiansY:
+                    ch.propertyValues = vals.map { simd_float4($0, 0, 0, 0) }
                 case .weights:
                     let keyCount = times.count
                     let tc = keyCount > 0 ? vals.count / keyCount : 0
@@ -6178,7 +6696,7 @@ enum FsceneRealizer {
             }
             animPayloadKeys[key] = claims
             animations[key] = DecodedAnimation(
-                name: name, channels: channels, endTime: endTime)
+                name: def.name, channels: channels, endTime: endTime)
         }
 
         /// Attaches the geometry's morph targets as a `SCNMorpher` —

@@ -173,6 +173,35 @@ class FacingSpec(
  */
 object FsceneRealizer {
 
+    enum class ShadowCatcherMode { LIVE, BAKED }
+
+    data class ShadowCatcherSettings(
+        val mode: ShadowCatcherMode,
+        val softness: Float,
+    )
+
+    data class BakedCatcherReceiver(
+        val entity: Int,
+        val primitive: Int,
+        val worldMatrix: FloatArray,
+        val minMaxBounds: FloatArray,
+        val ownerKey: Long,
+        val owner: NodeRec,
+    )
+
+    fun parseShadowCatcherSettings(r: JSONObject): ShadowCatcherSettings? {
+        if (r.optString("type") != "shadowCatcher") return null
+        val props = r.optJSONObject("properties") ?: JSONObject()
+        val mode = when (props.tag("mode").d3String()) {
+            "baked" -> ShadowCatcherMode.BAKED
+            else -> ShadowCatcherMode.LIVE
+        }
+        return ShadowCatcherSettings(
+            mode,
+            (props.tag("softness").d3Double() ?: 0.0).toFloat(),
+        )
+    }
+
     internal fun cascadeSplits(
         lambda: Float, cascades: Int, shadowFar: Float,
     ): FloatArray {
@@ -333,7 +362,7 @@ object FsceneRealizer {
      * material resource warn-onces as unhandled: that warn is what
      * the conformance matrix's `warn` row means. */
     private val handledMaterialProps = setOf(
-        "baseColor", "baseColorTexture",
+        "baseColor", "baseColorTexture", "blendMode",
         "metallic", "roughness", "metallicRoughnessTexture",
         "normalTexture", "normalScale",
         "occlusionTexture", "occlusionStrength",
@@ -461,6 +490,7 @@ object FsceneRealizer {
         }
         val ctx = Context(host, json.optInt("fscene", 5))
         ctx.decodePayloads(json.optJSONObject("payloads"))
+        if (preserveStage) ctx.payloadSpecs.putAll(host.opPayloadSpecs)
         ctx.decodeResources(json.optJSONObject("resources"))
         if (preserveStage) {
             // Op-added env resources aren't in the manifest — overlay
@@ -516,6 +546,7 @@ object FsceneRealizer {
             geometries = res.geometries,
             gpuMeshes = host.gpuMeshes,
             materials = host.materialInstances,
+            materialColors = res.materialColors,
             payloadSpecs = res.payloadSpecs,
             pendingPayloadRefs = host.pendingPayloadRefs,
             textures = res.textures,
@@ -547,6 +578,7 @@ object FsceneRealizer {
             disabledComponents = res.disabledComponents,
             renderTargets = host.renderTargets,
             nodeCameraProps = host.nodeCameraProps,
+            cameraFacing = host.cameraFacing,
         )
     }
 
@@ -624,7 +656,40 @@ object FsceneRealizer {
         val name: String,
         val channels: List<DecodedChannel>,
         val endTime: Double,
+        val definition: AnimationDefinition,
+        val properties: List<PropertyCurve>,
     )
+
+    class MaterialColorOwner(val instance: MaterialInstance, val parameter: String,
+        val value: AnimatedProperty) {
+        fun write(target: MaterialInstance, color: FloatArray) {
+            target.setParameter(parameter, color[0], color[1], color[2], color[3])
+        }
+    }
+
+    fun materialColorOwner(instance: MaterialInstance, resource: JSONObject): MaterialColorOwner? {
+        val type = resource.optString("type").ifEmpty { "physicallyBased" }
+        if (type !in listOf("physicallyBased", "unlit", "d3:sprite")) return null
+        val color = resource.optJSONObject("properties")?.tag("baseColor").d3Color()
+            ?: floatArrayOf(1f, 1f, 1f, 1f)
+        return MaterialColorOwner(instance, if (type == "d3:sprite") "tint" else "baseColor",
+            AnimatedProperty(color))
+    }
+
+    class LightOwner(val entities: List<Int>, val directional: Boolean,
+        val width: Float = 1f, val height: Float = 1f, val area: Boolean = false,
+        intensity: Float) {
+        val value = AnimatedProperty(floatArrayOf(intensity))
+        fun write(manager: LightManager, intensity: Float) {
+            for (entity in entities) {
+                val instance = manager.getInstance(entity)
+                if (directional) manager.setIntensity(instance, intensity)
+                else manager.setIntensityCandela(instance, convertedIntensity(intensity))
+            }
+        }
+        fun convertedIntensity(intensity: Float): Float =
+            if (area) intensity * width * height / 4f else intensity
+    }
 
     class NodeRec(
         val entity: Int,
@@ -706,6 +771,9 @@ object FsceneRealizer {
         // material upserts update all chunks while preserving per-chunk
         // colors and `doubleSided`.
         var instanceBaseMaterial: MaterialInstance? = null,
+        var lightOwner: LightOwner? = null,
+        var lightDeclarations: Int = 0,
+        var cameraDeclarations: Int = 0,
         val instanceChunkColors: MutableList<FloatArray?> = mutableListOf(),
         // Retained `d3:instances` props — a geometry-ref consumer
         // re-realizes when the resource upserts.
@@ -802,6 +870,7 @@ object FsceneRealizer {
         val geometries: MutableMap<Long, MeshFactory.MeshData> = HashMap(),
         val gpuMeshes: MutableMap<Long, GpuMesh> = HashMap(),
         val materials: MutableMap<Long, MaterialInstance> = HashMap(),
+        val materialColors: MutableMap<Long, MaterialColorOwner> = HashMap(),
         val payloadSpecs: MutableMap<Long, PayloadMeta> = HashMap(),
         val pendingPayloadRefs: MutableSet<Long> = HashSet(),
         // W4: texture uploads + the binding maps the host's surgical
@@ -820,6 +889,8 @@ object FsceneRealizer {
             MutableList<Pair<Int, Int>>> = HashMap(),
         val textureResources: MutableMap<Long, JSONObject> = HashMap(),
         val materialResources: MutableMap<Long, JSONObject> = HashMap(),
+        val bakedCatcherSettings: MutableMap<Long,
+            ShadowCatcherSettings> = LinkedHashMap(),
         val texturePayloadIds: MutableMap<Long, Long> = HashMap(),
         // W5: geometry decode state. geometryConsumers: geoKey → node
         // keys; geometryPayloadIds: geoKey → the payload keys it
@@ -874,6 +945,7 @@ object FsceneRealizer {
         // install teardown from destroying buffers decoded in the
         // same pass.
         val nodeSkinning: MutableMap<Long, Dart3dView.NodeSkin> = HashMap(),
+        val cameraFacing: MutableMap<Long, FacingSpec> = HashMap(),
         // W18: nodeKey → live particle runtimes. Same ownership as
         // nodeSkinning — a manifest Context's fresh map swaps onto the
         // host at install; a surgical Context aliases the live one.
@@ -904,6 +976,7 @@ object FsceneRealizer {
          * without a scene re-realize.
          */
         class InstalledResources(
+            val materialColors: MutableMap<Long, MaterialColorOwner> = HashMap(),
             val textures: MutableMap<Long, Texture> = HashMap(),
             val textureSamplers: MutableMap<Long, TextureSampler> =
                 HashMap(),
@@ -1296,6 +1369,25 @@ object FsceneRealizer {
                         e[0].toFloat(), e[1].toFloat(), e[2].toFloat(),
                         p.tag("debugColors").d3Bool() == true)
                 }
+                "wedge" -> {
+                    val size = p.tag("size").d3Vec3()
+                        ?: doubleArrayOf(1.0, 1.0, 1.0)
+                    return MeshFactory.wedge(MeshFactory.V3(
+                        size[0].toFloat(), size[1].toFloat(), size[2].toFloat()))
+                }
+                "ring" -> {
+                    val innerRadius =
+                        (p.tag("innerRadius").d3Double() ?: 0.25).toFloat()
+                    val outerRadius =
+                        (p.tag("outerRadius").d3Double() ?: 0.5).toFloat()
+                    if (innerRadius < 0f || outerRadius <= 0f ||
+                        innerRadius >= outerRadius) {
+                        Log.w(TAG, "ring: requires 0 <= innerRadius < outerRadius")
+                        return null
+                    }
+                    return MeshFactory.ring(
+                        innerRadius, outerRadius, seg(p, "segments", 32, min = 3))
+                }
                 "sphere" -> return MeshFactory.sphere(
                     (p.tag("radius").d3Double() ?: 0.5).toFloat(),
                     seg(p, "segments", 32), seg(p, "rings", 16))
@@ -1342,6 +1434,19 @@ object FsceneRealizer {
                 "disc" -> return MeshFactory.disc(
                     (p.tag("radius").d3Double() ?: 0.5).toFloat(),
                     seg(p, "segments", 32, min = 3))
+                "extrude" -> {
+                    val pts = d3PointList(p, "points")
+                    val profile = d3ProfileList(p, "profile")
+                    if (pts == null || pts.size < 2 ||
+                        profile == null || profile.size < 3) {
+                        Log.w(TAG, "extrude: needs at least two path points and three profile points")
+                        return null
+                    }
+                    return MeshFactory.extrude(
+                        pts, profile,
+                        seg(p, "stations", 64, min = 2),
+                        p.tag("caps").d3Bool() != false)
+                }
                 "tube" -> {
                     val pts = d3PointList(p, "points")
                     if (pts == null || pts.size < 2) {
@@ -1414,6 +1519,19 @@ object FsceneRealizer {
                 if (v.size < 3) return null
                 out.add(MeshFactory.V3(
                     v[0].toFloat(), v[1].toFloat(), -v[2].toFloat()))
+            }
+            return out
+        }
+
+        private fun d3ProfileList(
+            p: JSONObject, key: String,
+        ): List<MeshFactory.V2>? {
+            val list = p.tag(key).d3List() ?: return null
+            val out = ArrayList<MeshFactory.V2>(list.length())
+            for (i in 0 until list.length()) {
+                val v = list.opt(i).d3Vec2() ?: return null
+                if (v.size < 2) return null
+                out.add(MeshFactory.V2(v[0].toFloat(), v[1].toFloat()))
             }
             return out
         }
@@ -1523,7 +1641,7 @@ object FsceneRealizer {
             // drop it with the buffer, or an empty rebake (which
             // returns before re-registering) leaves updateCameraFacing
             // uploading into a destroyed buffer.
-            host.cameraFacing.remove(key)
+            cameraFacing.remove(key)
             // The rebuild re-registers its (entity, 0) consumer pairs —
             // drop the old ones first, or repeated payload rebakes grow
             // the list and a material upsert rebinds the slot N times.
@@ -1644,6 +1762,7 @@ object FsceneRealizer {
             val matKey = p.tag("material").d3Ref()
             val inst = matKey?.let { materials[it] }
                 ?: host.litMaterial.defaultInstance
+            val sprite = shape == "billboard" && host.isSpriteMaterial(inst)
             matKey?.let {
                 materialConsumers.getOrPut(it) { ArrayList() }
                     .add(Pair(rec.entity, 0))
@@ -1652,14 +1771,14 @@ object FsceneRealizer {
                 .boundingBox(Box(gm.bounds[0], gm.bounds[1], gm.bounds[2],
                     gm.bounds[3], gm.bounds[4], gm.bounds[5]))
                 .layerMask(0xFF, rec.layers and 0xFF)
-                .castShadows(true)
-                .receiveShadows(true)
+                .castShadows(!sprite)
+                .receiveShadows(!sprite)
                 .geometry(0, gm.primitiveType, gm.vertexBuffer,
                     gm.indexBuffer)
                 .material(0, inst)
                 .fenced { build(host.engine, rec.entity) }
             if (fp != null) {
-                host.cameraFacing[key] = FacingSpec(
+                cameraFacing[key] = FacingSpec(
                     shape, fp.points, fp.colors, fp.widths, fp.width,
                     fp.dashes, fp.closed, fp.sizeX, fp.sizeY,
                     fp.rotation, fp.tint, gm.vertexBuffer, rec.entity,
@@ -2042,6 +2161,167 @@ object FsceneRealizer {
                 val ri = rm.getInstance(rec.entity)
                 if (primitive < rm.getPrimitiveCount(ri)) {
                     rm.setMaterialInstanceAt(ri, primitive, target)
+                    applyBillboardShadows(nodeKey, ri, target)
+                }
+            }
+        }
+
+        private fun applyBillboardShadows(
+            nodeKey: Long, renderable: Int, material: MaterialInstance,
+        ) {
+            if (cameraFacing[nodeKey]?.shape != "billboard") return
+            val shadows = !host.isSpriteMaterial(material)
+            val rm = host.engine.renderableManager
+            rm.setCastShadows(renderable, shadows)
+            rm.setReceiveShadows(renderable, shadows)
+        }
+
+        fun applyMaterialConsumer(
+            entity: Int, primitive: Int, target: MaterialInstance,
+        ) {
+            val owner = nodes.entries.firstOrNull { (_, rec) ->
+                rec.entity == entity || entity in rec.instanceEntities
+            } ?: run {
+                val rm = host.engine.renderableManager
+                if (rm.hasComponent(entity)) {
+                    val ri = rm.getInstance(entity)
+                    if (primitive < rm.getPrimitiveCount(ri)) {
+                        rm.setMaterialInstanceAt(ri, primitive, target)
+                    }
+                }
+                return
+            }
+            if (owner.value.instancesProps != null && primitive == 0) {
+                applyMaterialToNode(owner.key, owner.value, primitive, target)
+                return
+            }
+            val rm = host.engine.renderableManager
+            if (rm.hasComponent(entity)) {
+                val ri = rm.getInstance(entity)
+                if (primitive < rm.getPrimitiveCount(ri)) {
+                    rm.setMaterialInstanceAt(ri, primitive, target)
+                    applyBillboardShadows(owner.key, ri, target)
+                }
+            }
+        }
+
+        fun firstBakedCatcherReceiver(
+            materialKey: Long,
+        ): BakedCatcherReceiver? {
+            val source = materials[materialKey] ?: return null
+            val rm = host.engine.renderableManager
+            for ((entity, primitive) in materialConsumers[materialKey].orEmpty()) {
+                if (!host.scene.hasEntity(entity) || !rm.hasComponent(entity)) {
+                    continue
+                }
+                val ownerEntry = nodes.entries.firstOrNull { (_, rec) ->
+                    rec.entity == entity || entity in rec.instanceEntities
+                } ?: continue
+                val (ownerKey, owner) = ownerEntry
+                if (isHidden(ownerKey) || owner.lod?.let {
+                        it.suspended || it.bound < 0
+                    } == true) continue
+                val ri = rm.getInstance(entity)
+                if (primitive < 0 || primitive >= rm.getPrimitiveCount(ri)) {
+                    continue
+                }
+                val current = rm.getMaterialInstanceAt(ri, primitive)
+                val sourceIsActive = current.nativeObject == source.nativeObject ||
+                    (owner.instancesProps != null && primitive == 0 &&
+                        owner.instanceBaseMaterial?.nativeObject ==
+                            source.nativeObject)
+                if (!sourceIsActive) continue
+
+                val geometryKey = when {
+                    owner.lod?.let { it.bound >= 0 } == true ->
+                        owner.lod!!.levels[owner.lod!!.bound].geoKey
+                    owner.instancesProps != null ->
+                        owner.instancesProps!!.tag("geometry").d3Ref()
+                    else -> owner.meshPrimGeoKeys?.getOrNull(primitive)
+                }
+                val minMaxBounds = if (cameraFacing.containsKey(ownerKey)) {
+                    val box = rm.getAxisAlignedBoundingBox(ri)
+                    val min = box.getMin(FloatArray(3))
+                    val max = box.getMax(FloatArray(3))
+                    floatArrayOf(
+                        min[0], min[1], min[2],
+                        max[0], max[1], max[2],
+                    )
+                } else {
+                    val bounds = if (owner.instancesProps != null &&
+                        owner.instanceBuffers.isEmpty()
+                    ) {
+                        owner.instanceBakedGpuMesh?.bounds
+                            ?: owner.procGpuMesh?.bounds
+                            ?: owner.lastGeoBounds
+                    } else {
+                        geometryKey?.let { gpuMeshes[it]?.bounds }
+                            ?: owner.procGpuMesh?.bounds
+                            ?: owner.instanceBakedGpuMesh?.bounds
+                            ?: owner.lastGeoBounds
+                    } ?: continue
+                    floatArrayOf(
+                        bounds[0] - bounds[3],
+                        bounds[1] - bounds[4],
+                        bounds[2] - bounds[5],
+                        bounds[0] + bounds[3],
+                        bounds[1] + bounds[4],
+                        bounds[2] + bounds[5],
+                    )
+                }
+                val world = FloatArray(16)
+                tcm.getWorldTransform(tcm.getInstance(entity), world)
+                if (owner.instancesProps != null && primitive == 0) {
+                    owner.instanceBuffers.firstOrNull()
+                        ?.takeIf { it.instanceCount > 0 }
+                        ?.getLocalTransform(0, FloatArray(16))
+                        ?.let { first ->
+                        val withInstance = FloatArray(16)
+                        Matrix.multiplyMM(withInstance, 0, world, 0, first, 0)
+                        System.arraycopy(withInstance, 0, world, 0, 16)
+                    }
+                }
+                return BakedCatcherReceiver(
+                    entity, primitive, world, minMaxBounds, ownerKey, owner)
+            }
+            return null
+        }
+
+        fun bindBakedCatcher(
+            materialKey: Long, texture: Texture, region: FloatArray,
+        ) {
+            val source = materials[materialKey] ?: return
+            fun bind(mi: MaterialInstance) {
+                mi.setParameter("bakedShadowTexture", texture,
+                    host.bakedCatcherTextureSampler)
+                mi.setParameter("bakedRegion",
+                    region[0], region[1], region[2], region[3])
+            }
+            bind(source)
+            val rm = host.engine.renderableManager
+            for ((entity, primitive) in materialConsumers[materialKey].orEmpty()) {
+                if (!rm.hasComponent(entity)) continue
+                val ri = rm.getInstance(entity)
+                if (primitive < 0 || primitive >= rm.getPrimitiveCount(ri)) {
+                    continue
+                }
+                bind(rm.getMaterialInstanceAt(ri, primitive))
+            }
+            for (rec in nodes.values) {
+                if (rec.instanceBaseMaterial?.nativeObject ==
+                    source.nativeObject) {
+                    for (mi in rec.instanceMaterialInstances) bind(mi)
+                }
+            }
+            for (vc in variantComponents.values) {
+                for (binding in vc.bindings) {
+                    if (binding.applied?.nativeObject == source.nativeObject) {
+                        bind(binding.applied!!)
+                    }
+                    if (binding.defaultMaterial?.nativeObject ==
+                        source.nativeObject) {
+                        bind(binding.defaultMaterial!!)
+                    }
                 }
             }
         }
@@ -2135,11 +2415,9 @@ object FsceneRealizer {
                         }
                     }
                 } else shared
-                if (!doubleSided) {
-                    matKey?.let {
-                        materialConsumers.getOrPut(it) { ArrayList() }
-                            .add(Pair(rec.entity, 0))
-                    }
+                matKey?.let {
+                    materialConsumers.getOrPut(it) { ArrayList() }
+                        .add(Pair(rec.entity, 0))
                 }
                 RenderableManager.Builder(1)
                     .boundingBox(Box(gm.bounds[0], gm.bounds[1], gm.bounds[2],
@@ -2157,7 +2435,7 @@ object FsceneRealizer {
                     flatCenters[i * 3 + 1] = m[13]
                     flatCenters[i * 3 + 2] = m[14]
                 }
-                host.cameraFacing[key] = FacingSpec.billboards(
+                cameraFacing[key] = FacingSpec.billboards(
                     flatCenters, s[0].toFloat(), s[1].toFloat(), rotation,
                     colors, gm.vertexBuffer, rec.entity, facing)
                 Log.i(TAG, "d3:instances node $key: realized ${transforms.size} billboard instance(s)")
@@ -2347,11 +2625,13 @@ object FsceneRealizer {
                         }
                     }
                 } else {
+                    shared
+                }
+                if (entity == rec.entity) {
                     matKey?.let {
                         materialConsumers.getOrPut(it) { ArrayList() }
-                            .add(Pair(entity, 0))
+                            .add(Pair(rec.entity, 0))
                     }
-                    shared
                 }
 
                 val vertexBuf = if (negDet) {
@@ -2412,12 +2692,12 @@ object FsceneRealizer {
                                 for (param in params) list.add(Pair(dup, param))
                             }
                         }
-                    } else {
+                    } else shared
+                    if (entity == rec.entity) {
                         matKey?.let {
                             materialConsumers.getOrPut(it) { ArrayList() }
-                                .add(Pair(entity, 0))
+                                .add(Pair(rec.entity, 0))
                         }
-                        shared
                     }
                     val b = bakedGm.bounds
                     RenderableManager.Builder(1)
@@ -2437,8 +2717,16 @@ object FsceneRealizer {
 
         private fun decodeMaterial(key: Long, r: JSONObject) {
             materialResources[key] = r
-            materials[key] = buildMaterialInstance(
-                host, key, r, textures, textureSamplers, textureConsumers)
+            val catcherSettings = parseShadowCatcherSettings(r)
+            if (catcherSettings?.mode == ShadowCatcherMode.BAKED) {
+                bakedCatcherSettings[key] = catcherSettings
+            }
+            val instance = buildMaterialInstance(
+                host, key, r, textures, textureSamplers, textureConsumers,
+                catcherSettings)
+            materials[key] = instance
+            materialColors.remove(key)
+            materialColorOwner(instance, r)?.let { materialColors[key] = it }
         }
 
         private fun decodeTexture(key: Long, r: JSONObject) {
@@ -2533,7 +2821,6 @@ object FsceneRealizer {
             for (token in map.keys()) {
                 val key = D3Wire.localIdKey(token) ?: continue
                 val def = map.optJSONObject(token) ?: continue
-                animDefs[key] = def
                 decodeAnimation(key, def)
             }
         }
@@ -2552,96 +2839,115 @@ object FsceneRealizer {
          * iOS `decodeAnimation`.
          */
         fun decodeAnimation(key: Long, def: JSONObject) {
+            val metadata = if (animDefs[key] === def) animations[key]?.definition else null
+            val definition = metadata ?: try {
+                AnimationDefinition.parse(def)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "animation $key: ${e.message}; keeping prior definition")
+                return
+            }
             val name = def.optString("name")
             val channels = ArrayList<DecodedChannel>()
             var endTime = 0.0
-            val claims = animPayloadIds[key] ?: HashSet()
-            def.optJSONArray("channels")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val c = arr.optJSONObject(i) ?: continue
-                    val target = c.optString("target")
-                        .takeIf { it.isNotEmpty() }
-                        ?.let { D3Wire.localIdKey(it) } ?: continue
-                    val kind = when (c.optString("property")) {
-                        "rotation" -> DecodedChannel.Kind.ROTATION
-                        "scale" -> DecodedChannel.Kind.SCALE
-                        "weights" -> DecodedChannel.Kind.WEIGHTS
-                        else -> DecodedChannel.Kind.TRANSLATION
+            val claims = definition.claims
+            for (c in definition.ordinary) {
+                val target = c.target
+                val kind = when (c.kind) {
+                    "translation" -> DecodedChannel.Kind.TRANSLATION
+                    "rotation" -> DecodedChannel.Kind.ROTATION
+                    "scale" -> DecodedChannel.Kind.SCALE
+                    "weights" -> DecodedChannel.Kind.WEIGHTS
+                    else -> error("validated ordinary kind")
+                }
+                val tPid = c.timeline
+                val kPid = c.keyframes
+                val tData = host.payloadStore[tPid]
+                val kData = host.payloadStore[kPid]
+                if (tData == null || kData == null) {
+                    logOnce("anim.$key.awaiting",
+                        "animation $key: awaiting channel payloads")
+                    continue
+                }
+                val times = DoubleArray(tData.size / 4) {
+                    D3Wire.f32LE(tData, it * 4).toDouble()
+                }
+                val vals = f32List(kData)
+                val arity = when (kind) {
+                    DecodedChannel.Kind.TRANSLATION, DecodedChannel.Kind.SCALE -> 3
+                    DecodedChannel.Kind.ROTATION -> 4
+                    DecodedChannel.Kind.WEIGHTS -> 1
+                }
+                if (tData.size % 4 != 0 || kData.size % 4 != 0 || times.isEmpty() ||
+                    times.indices.any { !times[it].isFinite() || times[it] < 0 ||
+                        (it > 0 && times[it] <= times[it - 1]) } ||
+                    vals.size < times.size * arity || vals.any { !it.isFinite() }) {
+                    Log.w(TAG, "animation $key ${c.kind}: invalid joined curve; inactive")
+                    continue
+                }
+                var vec3 = FloatArray(0)
+                var quat = FloatArray(0)
+                var weights = FloatArray(0)
+                var targetCount = 0
+                when (kind) {
+                    DecodedChannel.Kind.TRANSLATION -> {
+                        val n = minOf(times.size, vals.size / 3)
+                        vec3 = FloatArray(n * 3) { j ->
+                            val b = (j / 3) * 3
+                            val c = j % 3
+                            if (c == 2) -vals[b + 2] else vals[b + c]
+                        }
                     }
-                    val tPid = c.optString("timeline")
-                        .takeIf { it.isNotEmpty() }
-                        ?.let { D3Wire.localIdKey(it) }
-                    val kPid = c.optString("keyframes")
-                        .takeIf { it.isNotEmpty() }
-                        ?.let { D3Wire.localIdKey(it) }
-                    if (tPid == null || kPid == null) {
-                        Log.i(TAG, "animation $key: channel missing " +
-                            "timeline/keyframes")
-                        continue
+                    DecodedChannel.Kind.SCALE -> {
+                        val n = minOf(times.size, vals.size / 3)
+                        vec3 = vals.copyOfRange(0, n * 3)
                     }
-                    claims.add(tPid); claims.add(kPid)
-                    val tData = host.payloadStore[tPid]
-                    val kData = host.payloadStore[kPid]
-                    if (tData == null || kData == null) {
-                        logOnce("anim.$key.awaiting",
-                            "animation $key: awaiting channel payloads")
-                        continue
-                    }
-                    val times = DoubleArray(tData.size / 4) {
-                        D3Wire.f32LE(tData, it * 4).toDouble()
-                    }
-                    val vals = f32List(kData)
-                    var vec3 = FloatArray(0)
-                    var quat = FloatArray(0)
-                    var weights = FloatArray(0)
-                    var targetCount = 0
-                    when (kind) {
-                        DecodedChannel.Kind.TRANSLATION -> {
-                            val n = minOf(times.size, vals.size / 3)
-                            vec3 = FloatArray(n * 3) { j ->
-                                val b = (j / 3) * 3
-                                val c = j % 3
-                                if (c == 2) -vals[b + 2] else vals[b + c]
+                    DecodedChannel.Kind.ROTATION -> {
+                        val n = minOf(times.size, vals.size / 4)
+                        quat = FloatArray(n * 4) { j ->
+                            val b = (j / 4) * 4
+                            when (j % 4) {
+                                0 -> -vals[b]
+                                1 -> -vals[b + 1]
+                                2 -> vals[b + 2]
+                                else -> vals[b + 3]
                             }
                         }
-                        DecodedChannel.Kind.SCALE -> {
-                            val n = minOf(times.size, vals.size / 3)
-                            vec3 = vals.copyOfRange(0, n * 3)
-                        }
-                        DecodedChannel.Kind.ROTATION -> {
-                            val n = minOf(times.size, vals.size / 4)
-                            quat = FloatArray(n * 4) { j ->
-                                val b = (j / 4) * 4
-                                when (j % 4) {
-                                    0 -> -vals[b]
-                                    1 -> -vals[b + 1]
-                                    2 -> vals[b + 2]
-                                    else -> vals[b + 3]
-                                }
-                            }
-                        }
-                        DecodedChannel.Kind.WEIGHTS -> {
-                            val keyCount = times.size
-                            val tc = if (keyCount > 0) {
-                                vals.size / keyCount
-                            } else 0
-                            targetCount = tc
-                            weights = vals.copyOf(
-                                minOf(tc * keyCount, vals.size))
-                        }
                     }
-                    times.lastOrNull()?.let { endTime = maxOf(endTime, it) }
-                    channels.add(DecodedChannel(
-                        target = target,
-                        targetName = c.optString("targetName")
-                            .takeIf { it.isNotEmpty() },
-                        kind = kind, times = times,
-                        vec3 = vec3, quat = quat,
-                        weights = weights, targetCount = targetCount))
+                    DecodedChannel.Kind.WEIGHTS -> {
+                        val keyCount = times.size
+                        val tc = if (keyCount > 0) {
+                            vals.size / keyCount
+                        } else 0
+                        targetCount = tc
+                        weights = vals.copyOf(
+                            minOf(tc * keyCount, vals.size))
+                    }
+                }
+                times.lastOrNull()?.let { endTime = maxOf(endTime, it) }
+                channels.add(DecodedChannel(
+                    target = target,
+                    targetName = c.targetName,
+                    kind = kind, times = times,
+                    vec3 = vec3, quat = quat,
+                    weights = weights, targetCount = targetCount))
+            }
+            val properties = definition.properties.mapNotNull { property ->
+                try {
+                    PropertyCurve.decode(property, host.payloadStore[property.timeline],
+                        host.payloadStore[property.keyframes], payloadSpecs[property.timeline],
+                        payloadSpecs[property.keyframes]).also {
+                        if (it == null) logOnce("anim.$key.pending.${property.kind}",
+                            "animation $key: property awaiting payloads/specs")
+                    }
+                } catch (e: IllegalArgumentException) {
+                    Log.w(TAG, "animation $key ${property.kind} ${property.timeline}/${property.keyframes}: ${e.message}; inactive")
+                    null
                 }
             }
+            for (property in properties) endTime = maxOf(endTime, property.times.last())
+            animDefs[key] = def
             animPayloadIds[key] = claims
-            animations[key] = DecodedAnimation(name, channels, endTime)
+            animations[key] = DecodedAnimation(name, channels, endTime, definition, properties)
         }
 
         /**
@@ -2874,6 +3180,9 @@ object FsceneRealizer {
             val spec = any as? JSONObject ?: return
             val type = spec.optString("type")
             val props = spec.optJSONObject("properties") ?: JSONObject()
+            if (type == "camera") rec.cameraDeclarations++
+            if (type in listOf("directionalLight", "pointLight", "spotLight", "rectAreaLight"))
+                rec.lightDeclarations++
             // Universal `enabled` (W12) — upstream's component wrapper
             // applies it around update/fixedUpdate callbacks only; it
             // does not remove realized state. W18 particle emitters
@@ -4009,17 +4318,13 @@ object FsceneRealizer {
             }
             // Upstream's defaults: 3 for a directional light, 1 for the
             // others (see the unit note at the top of the file).
-            val intensity = p.tag("intensity").d3Double()
-            when (type) {
-                LightManager.Type.DIRECTIONAL ->
-                    builder.intensity((intensity ?: 3.0).toFloat())
-                else -> {
-                    builder.intensityCandela((intensity ?: 1.0).toFloat())
-                    val range = p.tag("range").d3Double() ?: 0.0
-                    builder.falloff(
-                        if (range > 0) range.toFloat()
-                        else UNBOUNDED_LIGHT_RANGE)
-                }
+            val directional = type == LightManager.Type.DIRECTIONAL
+            val intensity = (p.tag("intensity").d3Double() ?: if (directional) 3.0 else 1.0).toFloat()
+            if (!directional) {
+                val range = p.tag("range").d3Double() ?: 0.0
+                builder.falloff(
+                    if (range > 0) range.toFloat()
+                    else UNBOUNDED_LIGHT_RANGE)
             }
             if (type == LightManager.Type.FOCUSED_SPOT) {
                 // Half-angles, radians; upstream's defaults.
@@ -4028,40 +4333,9 @@ object FsceneRealizer {
                     ?: (kotlin.math.PI / 4))
                 builder.spotLightCone(inner.toFloat(), outer.toFloat())
             }
-            if (p.tag("castsShadow").d3Bool() == true) {
+            val castsShadow = p.tag("castsShadow").d3Bool() == true
+            if (castsShadow) {
                 builder.castShadows(true)
-                // Shadow tuning → LightManager.ShadowOptions. mapSize
-                // pins ≥1024 whenever a light casts (Filament's own
-                // default is smaller than SceneKit's effective map);
-                // the 'high' view tier doubles it.
-                val so = LightManager.ShadowOptions()
-                so.mapSize =
-                    if (host.viewQuality == "high") 2048 else 1024
-                p.tag("shadowDepthBias").d3Double()?.let {
-                    // SceneKit shadowBias is a single depth offset;
-                    // Filament splits constant vs normal-scaled terms —
-                    // the wire value lands on constantBias and half of
-                    // it again on normalBias (2:1 split) so sloped
-                    // receivers stay acne-free without peter-panning.
-                    so.constantBias = it.toFloat()
-                    so.normalBias = (it * 0.5).toFloat()
-                }
-                p.tag("shadowRadius").d3Double()?.let {
-                    // PCSS penumbra driver — Filament's closest
-                    // semantic to SceneKit's blur radius; an
-                    // approximation, not equality.
-                    so.shadowBulbRadius = it.toFloat()
-                }
-                if (type == LightManager.Type.DIRECTIONAL) {
-                    decodeDirectionalShadow(host, builder, so, p)
-                }
-                builder.shadowOptions(so)
-                Log.i(TAG, "shadow options: mapSize=${so.mapSize}" +
-                    " cascades=${so.shadowCascades}" +
-                    " far=${so.shadowFar} contactDist=${so.maxShadowDistance}" +
-                    " contact=${so.screenSpaceContactShadows}" +
-                    " bias=${so.constantBias} normalBias=${so.normalBias}" +
-                    " bulbRadius=${so.shadowBulbRadius}")
             }
             if (type == LightManager.Type.DIRECTIONAL) {
                 // dart3d wire extension — upstream carries it on
@@ -4083,7 +4357,7 @@ object FsceneRealizer {
                 }
                 // The contact-shadow extensions still need a casting
                 // light — warn rather than drop silently.
-                if (p.tag("castsShadow").d3Bool() != true &&
+                if (!castsShadow &&
                     (p.tag("contactShadows") != null ||
                         p.tag("contactShadowDistance") != null)
                 ) {
@@ -4106,26 +4380,36 @@ object FsceneRealizer {
                 }
             }
             builder.fenced { build(host.engine, rec.entity) }
+            rec.lightOwner = LightOwner(listOf(rec.entity), directional, intensity = intensity).also {
+                it.write(host.engine.lightManager, intensity)
+            }
+            if (castsShadow) {
+                val lm = host.engine.lightManager
+                val lightInstance = lm.getInstance(rec.entity)
+                val so = lm.getShadowOptions(lightInstance)
+                so.mapSize =
+                    if (host.viewQuality == "high") 2048 else 1024
+                p.tag("shadowDepthBias").d3Double()?.let {
+                    so.constantBias = it.toFloat()
+                    so.normalBias = (it * 0.5).toFloat()
+                }
+                p.tag("shadowRadius").d3Double()?.let {
+                    so.shadowBulbRadius = it.toFloat()
+                }
+                if (type == LightManager.Type.DIRECTIONAL) {
+                    decodeDirectionalShadowOptions(so, p)
+                }
+                lm.setShadowOptionsPreservingTransform(lightInstance, so)
+                Log.i(TAG, "shadow options: mapSize=${so.mapSize}" +
+                    " cascades=${so.shadowCascades}" +
+                    " far=${so.shadowFar} contactDist=${so.maxShadowDistance}" +
+                    " contact=${so.screenSpaceContactShadows}" +
+                    " bias=${so.constantBias} normalBias=${so.normalBias}" +
+                    " bulbRadius=${so.shadowBulbRadius}")
+            }
         }
 
-        /**
-         * W24: the upstream directional-light shadow vocabulary
-         * (flutter_scene `DirectionalLightCodec`) plus three dart3d
-         * wire extensions upstream keeps on
-         * `stage.skyEnvironment.sunLight` (`SunLightSpec`):
-         * `contactShadows`, `contactShadowDistance`, `angularRadius`
-         * — the sun block stays deferred on both platforms, so the
-         * fields ride the light component here. `priority` and
-         * `localDirection` are upstream codec members dart3d doesn't
-         * map — they warn below like the other unmapped fields.
-         * Filament maps the breadth onto `ShadowOptions` + the sun
-         * knobs; fields with no Filament counterpart warn once
-         * instead of pretending parity. Runs inside the `castsShadow`
-         * guard — the options are only meaningful on a casting light.
-         */
-        private fun decodeDirectionalShadow(
-            host: Dart3dView,
-            builder: LightManager.Builder,
+        private fun decodeDirectionalShadowOptions(
             so: LightManager.ShadowOptions,
             p: JSONObject,
         ) {
@@ -4161,10 +4445,6 @@ object FsceneRealizer {
                 so.maxShadowDistance = it.toFloat()
             }
             p.tag("shadowSoftness").d3Double()?.let {
-                // World-space penumbra → the bulb radius PCSS-style
-                // filters scale by; DPCF (the view's shadow type)
-                // doesn't consume it — softening stays an
-                // approximation until a soft shadow type is chosen.
                 // Precedence: `shadowRadius` (W6) and `shadowSoftness`
                 // (W24) write the same knob — this decode runs second,
                 // so softness wins when a document authors both.
@@ -4226,9 +4506,8 @@ object FsceneRealizer {
             val h = (p.tag("height").d3Double() ?: 1.0).toFloat()
             val color = p.tag("color").d3Color()
                 ?: floatArrayOf(1f, 1f, 1f, 1f)
-            val intensityCandela =
-                ((p.tag("intensity").d3Double() ?: 1.0) * w * h / 4.0)
-                    .toFloat()
+            val intensity = (p.tag("intensity").d3Double() ?: 1.0).toFloat()
+            val owner = LightOwner(rec.lightEntities, false, w, h, true, intensity)
             val range = (p.tag("range").d3Double() ?: 0.0)
                 .takeIf { it > 0 }?.toFloat() ?: UNBOUNDED_LIGHT_RANGE
             val identQ = floatArrayOf(0f, 0f, 0f, 1f)
@@ -4238,7 +4517,7 @@ object FsceneRealizer {
                 val child = em.create()
                 LightManager.Builder(LightManager.Type.POINT)
                     .color(color[0], color[1], color[2])
-                    .intensityCandela(intensityCandela)
+                    .intensityCandela(owner.convertedIntensity(intensity))
                     .falloff(range)
                     .fenced { build(host.engine, child) }
                 tcm.create(
@@ -4251,6 +4530,7 @@ object FsceneRealizer {
                 host.scene.addEntity(child)
                 rec.lightEntities.add(child)
             }
+            rec.lightOwner = owner
             logOnce("rectAreaLight:$key",
                 "rectAreaLight on node $key: approximated by a 4-point " +
                     "cluster (${w}×${h}); Filament has no area light type")
@@ -4389,8 +4669,24 @@ object FsceneRealizer {
                             (materials[variantKey]?.getNativeObject()
                                 ?: -1L)) "variant" else "current"))
             applyMaterialToNode(b.nodeKey, rec, b.primitive, target)
+            updateMaterialConsumer(rec, b.primitive, target)
             b.applied = target
             b.resolved = true
+        }
+
+        private fun updateMaterialConsumer(
+            rec: NodeRec, primitive: Int, target: MaterialInstance,
+        ) {
+            for ((_, list) in materialConsumers) {
+                list.removeAll {
+                    it.first == rec.entity && it.second == primitive
+                }
+            }
+            val key = materials.entries.firstOrNull {
+                it.value.nativeObject == target.nativeObject
+            }?.key ?: return
+            materialConsumers.getOrPut(key) { ArrayList() }
+                .add(Pair(rec.entity, primitive))
         }
 
         /**
@@ -5481,6 +5777,9 @@ object FsceneRealizer {
             // component list.
             destroyProcRenderable(key, rec)
             rec.instancesProps = null
+            rec.lightOwner = null
+            rec.lightDeclarations = 0
+            rec.cameraDeclarations = 0
             if (rec.isCamera) {
                 rec.isCamera = false
                 nodeCameraProps.remove(key)
@@ -6092,6 +6391,7 @@ object FsceneRealizer {
                 gpuMeshes = gpuMeshes,
                 materials = materials,
                 resources = InstalledResources(
+                    materialColors = materialColors,
                     textures = textures,
                     textureSamplers = textureSamplers,
                     textureConsumers = textureConsumers,
@@ -6118,6 +6418,7 @@ object FsceneRealizer {
                     disabledComponents = disabledComponents,
                 ),
                 nodeSkins = nodeSkinning,
+                cameraFacingSpecs = cameraFacing,
                 particles = particleRuntimes,
                 pending = pendingPayloadRefs,
                 cameraKey = firstCameraKey,
@@ -6127,6 +6428,7 @@ object FsceneRealizer {
                 nodeCameraProps = nodeCameraProps,
                 bodies = bodies,
                 dynamicBodies = dynamicBodyKeys,
+                bakedCatcherSettings = bakedCatcherSettings,
             )
         }
     }
@@ -6146,17 +6448,35 @@ object FsceneRealizer {
         textures: Map<Long, Texture>,
         samplers: Map<Long, TextureSampler>,
         consumers: MutableMap<Long, MutableList<Pair<MaterialInstance, String>>>?,
+        catcherSettings: ShadowCatcherSettings? = null,
     ): MaterialInstance {
         val type = r.optString("type").ifEmpty { "physicallyBased" }
         val props = r.optJSONObject("properties") ?: JSONObject()
+        if (type == "d3:sprite") {
+            val mi = host.spriteMaterial.createInstance()
+            val tint = props.tag("baseColor").d3Color()
+                ?: floatArrayOf(1f, 1f, 1f, 1f)
+            mi.setParameter("tint", tint[0], tint[1], tint[2], tint[3])
+            val rect = props.tag("baseColorTextureTransform").d3Map()
+            val offset = rect?.tag("offset").d3Vec2()
+            val scale = rect?.tag("scale").d3Vec2()
+            mi.setParameter("spriteRect",
+                offset?.get(0)?.toFloat() ?: 0f,
+                offset?.get(1)?.toFloat() ?: 0f,
+                scale?.get(0)?.toFloat() ?: 1f,
+                scale?.get(1)?.toFloat() ?: 1f)
+            mi.setParameter("additive",
+                if (props.tag("blendMode").d3String() == "additive") 1f else 0f)
+            mi.setDepthCulling(true)
+            bindTextureSlot(host, mi, props, textures, samplers,
+                "baseColorTexture", "spriteMap", host.fallbackWhite, consumers)
+            warnUnhandledMaterialProps(key, props)
+            return mi
+        }
         if (type == "shadowCatcher") {
-            // W24 dart3d extension — upstream's live-mode
-            // ShadowCatcherMaterial: draws only the received shadow,
-            // `(shadowColor·a, a)` with a = intensity·(1−visibility).
-            // Filament's unlit+shadowMultiplier material carries the
-            // visibility; aoStrength/softness/fade*/mode have no
-            // per-material analog here and warn once.
-            val base = host.catcherMaterial
+            val baked = catcherSettings?.mode == ShadowCatcherMode.BAKED
+            val base = if (baked) host.bakedCatcherMaterial
+                else host.catcherMaterial
             if (base == null) {
                 warnOnce("w24.catcher.unavailable",
                     "shadowCatcher material unavailable; " +
@@ -6172,14 +6492,20 @@ object FsceneRealizer {
             mi.setParameter("shadowIntensity",
                 (props.tag("shadowIntensity").d3Double()
                     ?: 0.8).toFloat())
+            if (baked) {
+                mi.setParameter("bakedShadowTexture",
+                    host.bakedCatcherZeroShadowTexture,
+                    host.bakedCatcherTextureSampler)
+                mi.setParameter("bakedRegion", 0f, 1f, 1f, 1f)
+            }
             mi.setDoubleSided(
                 props.tag("doubleSided").d3Bool() ?: false)
-            for (field in listOf("aoStrength", "softness",
-                                 "fadeStart", "fadeEnd", "mode")) {
+            val unsupported = listOf("aoStrength", "fadeStart", "fadeEnd") +
+                if (baked) emptyList() else listOf("softness")
+            for (field in unsupported) {
                 if (props.tag(field) != null) {
                     warnOnce("w24.catcher.$field",
-                        "shadowCatcher '$field' unsupported on " +
-                            "Filament's shadowMultiplier path; ignored")
+                        "shadowCatcher '$field' unsupported; ignored")
                 }
             }
             return mi
@@ -6410,7 +6736,7 @@ object FsceneRealizer {
         // W14: a per-resource sampler (a renderTexture's filter/wrap)
         // wins over the shared host sampler.
         mi.setParameter(param, tex,
-            texKey?.let { samplers[it] } ?: host.textureSampler)
+            host.materialTextureSampler(param, texKey?.let { samplers[it] }))
         if (texKey != null && consumers != null) {
             consumers.getOrPut(texKey) { ArrayList() }.add(mi to param)
         }

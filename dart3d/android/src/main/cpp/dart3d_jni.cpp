@@ -33,8 +33,17 @@ static D3DispatchFn g_dispatch = nullptr;
 static uint64_t g_dispatchGen = 0;
 
 static D3IsolateGenFn isolateGen() {
-    static D3IsolateGenFn fn =
-        (D3IsolateGenFn)dlsym(RTLD_DEFAULT, "DN_IsolateGen");
+    static D3IsolateGenFn fn = []() -> D3IsolateGenFn {
+        // On Android API 23+, System.loadLibrary keeps symbols out of
+        // RTLD_DEFAULT, so look up libdartnative_android.so by name first.
+        void* lib = dlopen("libdartnative_android.so", RTLD_NOW | RTLD_NOLOAD);
+        if (lib) {
+            if (auto sym = (D3IsolateGenFn)dlsym(lib, "DN_IsolateGen")) {
+                return sym;
+            }
+        }
+        return (D3IsolateGenFn)dlsym(RTLD_DEFAULT, "DN_IsolateGen");
+    }();
     return fn;
 }
 

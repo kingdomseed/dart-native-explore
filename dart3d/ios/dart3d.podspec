@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
   s.homepage         = 'https://dartpub.dev/packages/dart3d'
   s.license          = { :type => 'MIT' }
   s.author           = { 'Jason Holt Digital' => 'hello@jasonholtdigital.com' }
-  s.platform         = :ios, '13.0'
+  s.platform         = :ios, '15.0'
 
   s.source           = { :path => '.' }
 
