@@ -11,51 +11,50 @@ named `mythic_scene` or anything infringing on `flutter_scene` naming.
 
 ## Environment
 
-- `dn` CLI: `/Users/jasonholt/zero/bin/dn` (DartNative 3.45.0-0.1.pre, engine
+- `dn` CLI: `/Users/jasonholt/zero/bin/dn` (DartNative 1.10.0, engine
   cached in `~/zero/bin/cache`). Wraps flutter_tools, points at Zero engine.
-  Framework `4c1cdb074e0` (2026-09-26 release). Update: `dn upgrade` prints
-  the installer command (`curl -fsSL https://cdn.dartnative.com/install.sh | sh`);
-  run it, then `dn upgrade` again.
+  Update in place with `dn upgrade`.
 - Xcode 27: `dn build ios --simulator` fails (`lipo -verify_arch` now takes one
   arch; flutter_tools passes two). Use `dn run -d <sim-id>` instead.
 - PATH: `~/zero/bin` is appended LAST in `.zshrc`. DO NOT move it to the front
   — `zero/bin` contains its own `flutter`/`dart` binaries that would shadow the
-  real Flutter at `~/repos/sdk/flutter/bin`. The `dn doctor` warnings about
-  flutter/dart resolving outside the SDK are advisory; ignore them.
-- `flutter`/`dart` commands always mean real Flutter (~/repos/sdk/flutter).
-  Use `dn` for everything DartNative: `dn pub get`, `dn run`, `dn create`,
-  `dn doctor`, `dn devices`, `dn emulators`.
-- Xcode 27.0, Android SDK 37, CocoaPods 1.17 (brew) — doctor green except
-  advisory warnings + a stale Android license check (deprecated sdkmanager
-  path; licenses already accepted via Android Studio).
+  real Flutter at `~/repos/personal/sdk/flutter/bin`. The `dn doctor` warnings
+  about flutter/dart resolving outside the SDK are advisory; ignore them.
+- `flutter`/`dart` commands always mean real Flutter
+  (`~/repos/personal/sdk/flutter`). Use `dn` for everything DartNative:
+  `dn pub get`, `dn run`, `dn create`, `dn doctor`, `dn devices`, `dn emulators`.
+- Android debug engine artifacts now ship in `~/zero/bin/cache` alongside
+  profile and release.
 
-## Licensing (verified 2026-09-14)
+## Licensing
 
 - Official demos (playground, tutorials/*, plugins/*/example) run FREE with
-  no account/key — license token expires 2026-09-17, renewable by re-running.
-- Own apps run on a trial token; shipping requires subscription at
+  no account/key.
+- Community license is free and lets you build and ship your own apps via
   dartpub.dev/framework → `dnk_...` key → `dn config --license-key` or
   `--dart-define=DN_LICENSE_KEY=dnk_...`.
 - Lapsed subscription: shipped apps keep working; only new builds stop.
 
 ## Program state
 
-- Active plan: `docs/program-v2.md` (tracks S/E/P/R/V, verification tiers
-  T1–T4, decisions D1–D9). Start at its **Where we are** section. Why it was reset: `docs/program-audit-2026-09-28.md`.
-- `docs/full-engine-program.md` is superseded; use it only for W17–W34 scope text.
-- Parity: milestone flutter_scene 0.23.0 / scene 0.3.0 (bdero/flutter_scene
-  `0dc6ee80`); final goal flutter_scene 0.24 / scene 0.4 (Track V), after
-  the existing work is finished.
+- Parity target: **`flutter_scene` 0.25** right-handed world (`+X` right,
+  `+Y` up, `+Z` toward viewer, `-Z` forward; `.fscene` format 6). Legacy
+  0.23/0.24 parity is no longer required.
+- Verification captures and logs are never committed to git (`docs/artifacts/`
+  is gitignored).
+- Pragmatic verification gate: A142 (Vulkan + GL) and one iOS simulator per PR;
+  Fire and Wacom tablets are pre-release coverage only.
 
 ## Repo layout
 
 - `dartnative/` — clone of github.com/DartNative/dartnative (docs, playground,
-  34 plugin examples, `skills/dart-native` + `skills/dart-native-porting`
-  LLM porting docs, `tutorials/build_a_plugin`).
-- `.devin/skills/` — copies of DartNative's two official LLM skills
-  (`dart-native` widget/API guide, `dart-native-porting` Flutter→DartNative
-  playbook). They reference docs by repo-relative path — read those under
-  `dartnative/docs/` (widgets.md, plugin_development.md, skia.md, etc.).
+  plugin examples, `skills/dart-native` + `skills/dart-native-porting`,
+  `tutorials/build_a_plugin`).
+- `~/.agents/skills/` — DartNative's two official LLM skills (`dart-native`
+  widget/API guide, `dart-native-porting` Flutter→DartNative playbook),
+  symlinked to `dartnative/skills/`. They reference docs by repo-relative path
+  — read those under `dartnative/docs/` (widgets.md, plugin_development.md,
+  skia.md, etc.).
 
 ## LLM tooling (what DartNative officially gives an agent)
 

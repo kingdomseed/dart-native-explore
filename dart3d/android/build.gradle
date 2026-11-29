@@ -25,7 +25,7 @@ def filamentVersion = '1.77.3'
 android {
     ndkVersion = "28.2.13676358" // 16 KB page-size compliance (Play/Android 15+)
     namespace 'com.jasonholtdigital.dart3d'
-    compileSdkVersion 35
+    compileSdkVersion 36
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

@@ -42,3 +42,6 @@ GoogleService-Info.plist
 # Videos go to release assets, never into git
 *.mp4
 *.mov
+
+# Verification captures and logs never go into git
+docs/artifacts/
