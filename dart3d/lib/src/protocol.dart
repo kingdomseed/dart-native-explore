@@ -198,10 +198,8 @@ import 'scene_model.dart';
 ///    before the incoming play shows one bind-pose frame (#33 review).
 ///    A single-op call is sent bare (no envelope).
 ///
-/// Physics ops act on nodes' rigid bodies and carry `.fscene`-space
-/// vectors (the native side applies the same LH→RH z-mirror as for
-/// transforms; torque/angular axes are pseudovectors and mirror like
-/// quaternion axes):
+/// Physics ops act on nodes' rigid bodies and carry right-handed `.fscene`
+/// world-space vectors (+X right, +Y up, -Z forward):
 ///
 /// - `{"op":"applyImpulse","node":"<id>","impulse":[x,y,z],
 ///    "position":[x,y,z]?}` — world-space impulse; optional world point.

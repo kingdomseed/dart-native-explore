@@ -204,20 +204,19 @@ DieGeo buildDieGeo(String kind) {
     }
   }
 
-  // To the document: (x, y, z) → (x, z, y), cm → world units.
+  // To the right-handed Y-up document: (x, y, z) → (x, z, -y), cm → world units.
   final s = kWorldPerCm;
-  Vector3 doc(Vector3 v) => Vector3(v.x, v.z, v.y) * s;
-  Vector3 dir(Vector3 v) => Vector3(v.x, v.z, v.y)..normalize();
+  Vector3 doc(Vector3 v) => Vector3(v.x, v.z, -v.y) * s;
+  Vector3 dir(Vector3 v) => Vector3(v.x, v.z, -v.y)..normalize();
   final out = <DieFaceGeo>[];
   for (final f in faces) {
     final n = dir(f.n);
-    // The document's numeral right is n × up: the mirror flips `up × n`.
     var up = dir(f.up);
     if (kind == 'd4' && f.value != null) {
       // The shard reads along the crystal (dice_shard_d4.dart).
       up = shardGlyphUp(n);
     }
-    final right = n.cross(up)..normalize();
+    final right = up.cross(n)..normalize();
     out.add(
       DieFaceGeo(
         points: [for (final q in f.pts) doc(q)],

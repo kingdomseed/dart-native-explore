@@ -71,14 +71,14 @@ List<({Vector3 translation, Vector3 scale})> rimPoses(TrayLayout layout) {
   final cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
   final one = Vector3.all(1);
   return [
-    (translation: Vector3(cx, y, z1), scale: Vector3(w, 1, 1)),
     (translation: Vector3(cx, y, z0), scale: Vector3(w, 1, 1)),
+    (translation: Vector3(cx, y, z1), scale: Vector3(w, 1, 1)),
     (translation: Vector3(x0, y, cz), scale: Vector3(1, 1, h)),
     (translation: Vector3(x1, y, cz), scale: Vector3(1, 1, h)),
-    (translation: Vector3(x1 - r, y, z1 - r), scale: one),
-    (translation: Vector3(x0 + r, y, z1 - r), scale: one),
-    (translation: Vector3(x0 + r, y, z0 + r), scale: one),
     (translation: Vector3(x1 - r, y, z0 + r), scale: one),
+    (translation: Vector3(x0 + r, y, z0 + r), scale: one),
+    (translation: Vector3(x0 + r, y, z1 - r), scale: one),
+    (translation: Vector3(x1 - r, y, z1 - r), scale: one),
   ];
 }
 
@@ -180,12 +180,12 @@ ObsidianTray addObsidianTray(
   final meshes = [
     _bar(alongX: true, u0: 1, u1: 1),
     _bar(alongX: true, u0: 0, u1: 0),
-    _bar(alongX: false, u0: 0, u1: 1),
-    _bar(alongX: false, u0: 0, u1: 1),
-    _corner(1, 1, 1),
-    _corner(-1, 1, 1),
-    _corner(-1, -1, 0),
-    _corner(1, -1, 0),
+    _bar(alongX: false, u0: 1, u1: 0),
+    _bar(alongX: false, u0: 1, u1: 0),
+    _corner(1, -1, 1),
+    _corner(-1, -1, 1),
+    _corner(-1, 1, 0),
+    _corner(1, 1, 0),
   ];
   final poses = rimPoses(layout);
   final ids = <LocalId>[];

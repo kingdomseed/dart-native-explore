@@ -17,7 +17,7 @@ import 'package:vector_math/vector_math.dart';
 void main() {
   group('SceneCamera & lookAt helpers', () {
     test('lookAtRotation composes to the literal camera basis', () {
-      final eye = Vector3(0, 2, -6);
+      final eye = Vector3(0, 2, 6);
       final target = Vector3(0, 0, 0);
       final rot = lookAtRotation(eye, target);
       expect(rot.length, closeTo(1.0, 1e-6));
@@ -25,16 +25,16 @@ void main() {
       final matrix = Matrix4.compose(Vector3.zero(), rot, Vector3.all(1));
       final right = matrix.transform3(Vector3(1, 0, 0));
       final trueUp = matrix.transform3(Vector3(0, 1, 0));
-      final forward = matrix.transform3(Vector3(0, 0, 1));
+      final forward = matrix.transform3(Vector3(0, 0, -1));
       expect(right.x, closeTo(1, 1e-5));
       expect(right.y, closeTo(0, 1e-5));
       expect(right.z, closeTo(0, 1e-5));
       expect(trueUp.x, closeTo(0, 1e-5));
       expect(trueUp.y, closeTo(3 / math.sqrt(10), 1e-5));
-      expect(trueUp.z, closeTo(1 / math.sqrt(10), 1e-5));
+      expect(trueUp.z, closeTo(-1 / math.sqrt(10), 1e-5));
       expect(forward.x, closeTo(0, 1e-5));
       expect(forward.y, closeTo(-1 / math.sqrt(10), 1e-5));
-      expect(forward.z, closeTo(3 / math.sqrt(10), 1e-5));
+      expect(forward.z, closeTo(-3 / math.sqrt(10), 1e-5));
     });
 
     test(
@@ -80,7 +80,7 @@ void main() {
       'screenPointToRay and worldToScreen round-trip in orthographic mode',
       () {
         final cam = SceneCamera.orthographic(
-          position: Vector3(0, 0, -10),
+          position: Vector3(0, 0, 10),
           target: Vector3(0, 0, 0),
           orthoScale: 4.0,
         );
@@ -101,8 +101,8 @@ void main() {
         );
         expect(ray.origin.x, closeTo(4.0, 1e-4));
         expect(ray.origin.y, closeTo(2.0, 1e-4));
-        expect(ray.origin.z, closeTo(-10.0, 1e-4));
-        expect(ray.direction.z, closeTo(1.0, 1e-5));
+        expect(ray.origin.z, closeTo(10.0, 1e-4));
+        expect(ray.direction.z, closeTo(-1.0, 1e-5));
       },
     );
 
@@ -152,7 +152,7 @@ void main() {
       );
       expect(orbit.camera.position.x, closeTo(0.0, 1e-5));
       expect(orbit.camera.position.y, closeTo(0.0, 1e-5));
-      expect(orbit.camera.position.z, closeTo(-10.0, 1e-5));
+      expect(orbit.camera.position.z, closeTo(10.0, 1e-5));
 
       // Orbit by +pi/2 azimuth -> camera moves to (+10, 0, 0).
       orbit.orbitBy(math.pi / 2, 0.0);
@@ -187,7 +187,7 @@ void main() {
 
     test('FlyCameraController supports WASD keys and V6f setMoveInput', () {
       final fly = FlyCameraController(
-        position: Vector3(0, 1, -5),
+        position: Vector3(0, 1, 5),
         yaw: 0.0,
         pitch: 0.0,
         moveSpeed: 4.0,
@@ -196,7 +196,7 @@ void main() {
 
       fly.setMoveInput(Vector2(0.0, 1.0), elevate: 0.5, boost: false);
       fly.update(1.0);
-      expect(fly.camera.position.z, greaterThan(-5.0));
+      expect(fly.camera.position.z, lessThan(5.0));
       expect(fly.camera.position.y, greaterThan(1.0));
 
       // Clear external input and use keyboard W + Shift boost.
@@ -205,13 +205,13 @@ void main() {
       fly.onKeyEvent(CameraKey.keyW, isDown: true);
       fly.onKeyEvent(CameraKey.shiftLeft, isDown: true);
       fly.update(0.5);
-      // 4.0 * 2.5 * 0.5 = 5.0 units along +Z.
-      expect(fly.camera.position.z - zBefore, closeTo(5.0, 1e-4));
+      // 4.0 * 2.5 * 0.5 = 5.0 units along -Z.
+      expect(zBefore - fly.camera.position.z, closeTo(5.0, 1e-4));
       fly.onKeyEvent(CameraKey.keyW, isDown: false);
       fly.onKeyEvent(CameraKey.shiftLeft, isDown: false);
 
-      // Look right (+yaw) by pi/2 -> forward direction points along +X.
-      fly.lookBy(math.pi / 2, 0.0);
+      // Look right (-yaw in RH around +Y) by -pi/2 -> forward direction points along +X.
+      fly.lookBy(-math.pi / 2, 0.0);
       expect(fly.forwardDirection.x, closeTo(1.0, 1e-5));
       expect(fly.forwardDirection.z, closeTo(0.0, 1e-5));
     });

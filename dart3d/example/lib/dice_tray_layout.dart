@@ -74,8 +74,8 @@ final class TrayLayout {
     final play = (
       xMin: (insetLeft - width / 2) / p,
       xMax: (width / 2 - insetRight) / p,
-      zMin: (insetBottom - height / 2) / p,
-      zMax: (height / 2 - insetTop) / p,
+      zMin: (insetTop - height / 2) / p,
+      zMax: (height / 2 - insetBottom) / p,
     );
     // Upstream: ceiling at min(dist·0.55, 7 units).
     final ceilingHeight = min(d * 0.55, 7 * kUpstreamUnit);
@@ -132,10 +132,10 @@ final class TrayLayout {
   final TrayPose ceiling;
 
   /// The camera's pose: over the origin, looking down −Y with
-  /// screen-up = +Z (a +90° pitch of the +Z-forward camera).
+  /// screen-up = −Z (a −90° pitch of the −Z-forward camera).
   TrayPose get camera => (
     position: Vector3(0, cameraHeight, 0),
-    rotation: Quaternion.axisAngle(Vector3(1, 0, 0), pi / 2),
+    rotation: Quaternion.axisAngle(Vector3(1, 0, 0), -pi / 2),
   );
 
   /// Screen position (logical px from the view's top-left) of a point
@@ -146,7 +146,7 @@ final class TrayLayout {
     required double height,
   }) {
     final s = cameraHeight / (cameraHeight - p.y);
-    return (width / 2 + p.x * s * pxPerUnit, height / 2 - p.z * s * pxPerUnit);
+    return (width / 2 + p.x * s * pxPerUnit, height / 2 + p.z * s * pxPerUnit);
   }
 
   /// The point at height [y] under the screen position ([sx], [sy])
@@ -159,14 +159,14 @@ final class TrayLayout {
     double y = 0,
   }) {
     final k = _scaleAt(y) * pxPerUnit;
-    return Vector3((sx - width / 2) / k, y, (height / 2 - sy) / k);
+    return Vector3((sx - width / 2) / k, y, (sy - height / 2) / k);
   }
 
   /// A screen velocity ([vx], [vy] in px/s, y down) as a world velocity
   /// on the plane at height [y].
   Vector3 screenVelocityToWorld(double vx, double vy, {double y = 0}) {
     final k = _scaleAt(y) * pxPerUnit;
-    return Vector3(vx / k, 0, -vy / k);
+    return Vector3(vx / k, 0, vy / k);
   }
 
   /// Screen magnification of the plane at height [y] vs the table.
@@ -262,7 +262,7 @@ final class TrayLayout {
       final inRow = r == rows - 1 ? count - r * cols : cols;
       out.add((
         cx + (c - (inRow - 1) / 2) * spacing,
-        cz + ((rows - 1) / 2 - r) * rowGap,
+        cz + (r - (rows - 1) / 2) * rowGap,
       ));
     }
     return out;

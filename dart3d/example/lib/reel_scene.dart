@@ -35,8 +35,8 @@ const _reelItem = ShowcaseItem(
   'dartnative_logo',
   'assets/showcase/dn_logo.fsceneb',
   'reel',
-  // Face-on from the glyph's reading side (−Z), a touch above.
-  cameraDir: (0.0, 0.16, -1.0),
+  // Face-on from the glyph's reading side (+Z), a touch above.
+  cameraDir: (0.0, 0.16, 1.0),
   stage: DnLogoStage.reel,
   frameMargin: _reelFrameMargin,
 );
@@ -58,8 +58,8 @@ const _reelItem = ShowcaseItem(
   final fwd = -dir;
   return (
     target + dir * dist,
-    Quaternion.axisAngle(Vector3(0, 1, 0), atan2(fwd.x, fwd.z)) *
-        Quaternion.axisAngle(Vector3(1, 0, 0), -asin(fwd.y.clamp(-1.0, 1.0))),
+    Quaternion.axisAngle(Vector3(0, 1, 0), atan2(-fwd.x, -fwd.z)) *
+        Quaternion.axisAngle(Vector3(1, 0, 0), asin(fwd.y.clamp(-1.0, 1.0))),
   );
 }
 

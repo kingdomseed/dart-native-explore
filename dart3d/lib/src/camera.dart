@@ -1,8 +1,9 @@
 /// Camera math, projection, and ray helpers in `.fscene` coordinates (U1 / E2).
 ///
-/// `.fscene` uses a left-handed coordinate system (`+X` right, `+Y` up,
-/// `+Z` forward). A camera node looks along its local `+Z` axis (which the
-/// native realizers z-mirror to `(0, 0, -1)` in SceneKit and Filament).
+/// `.fscene` format 6 uses a right-handed coordinate system (`+X` right,
+/// `+Y` up, `+Z` toward viewer, `-Z` forward), matching `flutter_scene` 0.25,
+/// `vector_math`, glTF, SceneKit, and Filament. A camera node looks along its
+/// local `-Z` axis.
 ///
 /// Pure Dart (no `dartnative` import) so it runs under `dn test`.
 library;
@@ -15,38 +16,37 @@ import 'scene_model.dart';
 import 'world_bounds.dart' show computeWorldTransforms;
 
 /// Computes the right-handed/det-+1 rotation quaternion that aims a node's
-/// local `+Z` axis from [eye] toward [target] with reference [up] (default
-/// `+Y`), matching upstream `Node._lookAtMatrix` in `.fscene` space. The
-/// quaternion uses the local-to-world convention of [Matrix4.compose].
+/// local `-Z` axis from [eye] toward [target] with reference [up] (default
+/// `+Y`), matching upstream `Node._lookAtMatrix` in `.fscene` format 6 space.
+/// The quaternion uses the local-to-world convention of [Matrix4.compose].
 Quaternion lookAtRotation(Vector3 eye, Vector3 target, {Vector3? up}) {
   final refUp = up ?? Vector3(0, 1, 0);
   var forward = target - eye;
   final fLen = forward.length;
   if (fLen <= 1e-8) {
-    forward = Vector3(0, 0, 1);
+    forward = Vector3(0, 0, -1);
   } else {
     forward /= fLen;
   }
-  var right = refUp.cross(forward);
+  var right = forward.cross(refUp);
   var rLen = right.length;
   if (rLen <= 1e-6) {
     // Forward is collinear with refUp; pick an orthogonal fallback axis.
     final fallback = forward.x.abs() < 0.9
         ? Vector3(1, 0, 0)
         : Vector3(0, 0, 1);
-    right = fallback.cross(forward);
+    right = forward.cross(fallback);
     rLen = right.length;
   }
   right /= rLen;
-  final trueUp = forward.cross(right)..normalize();
-  // Keep this in Matrix4.compose's local-to-world convention. Quaternion's
-  // rotated() method applies the inverse convention.
-  return (Quaternion.fromRotation(Matrix3.columns(right, trueUp, forward)))
+  final trueUp = right.cross(forward)..normalize();
+  // Local -Z points along `forward`, so local +Z is `-forward`.
+  return (Quaternion.fromRotation(Matrix3.columns(right, trueUp, -forward)))
     ..normalize();
 }
 
 /// Computes a [TrsTransform] placed at [eye] and rotated via [lookAtRotation]
-/// so its local `+Z` points at [target].
+/// so its local `-Z` points at [target].
 TrsTransform lookAtTransform(
   Vector3 eye,
   Vector3 target, {
@@ -75,7 +75,7 @@ final class SceneCamera {
     this.nodeId,
   }) : isOrthographic = false,
        orthoScale = 1.0,
-       position = (position ?? Vector3(0, 0, -5)).clone(),
+       position = (position ?? Vector3(0, 0, 5)).clone(),
        target = (target ?? Vector3.zero()).clone(),
        up = (up ?? Vector3(0, 1, 0)).clone();
 
@@ -91,7 +91,7 @@ final class SceneCamera {
     this.nodeId,
   }) : isOrthographic = true,
        fovRadiansY = 60.0 * degrees2Radians,
-       position = (position ?? Vector3(0, 0, -5)).clone(),
+       position = (position ?? Vector3(0, 0, 5)).clone(),
        target = (target ?? Vector3.zero()).clone(),
        up = (up ?? Vector3(0, 1, 0)).clone();
 
@@ -164,15 +164,15 @@ final class SceneCamera {
     final worlds = computeWorldTransforms(doc, includeHidden: true);
     final world = worlds[id] ?? node.transform.toMatrix4();
     final eye = world.getTranslation();
-    // Column 2 of the world matrix is the node's local +Z (forward) axis,
-    // and column 1 is local +Y (up).
+    // Column 2 of the world matrix is the node's local +Z axis; a camera
+    // looks along local -Z (forward), and column 1 is local +Y (up).
     var forward = Vector3(
-      world.entry(0, 2),
-      world.entry(1, 2),
-      world.entry(2, 2),
+      -world.entry(0, 2),
+      -world.entry(1, 2),
+      -world.entry(2, 2),
     );
     if (forward.length2 <= 1e-12) {
-      forward = Vector3(0, 0, 1);
+      forward = Vector3(0, 0, -1);
     } else {
       forward.normalize();
     }
@@ -246,27 +246,27 @@ final class SceneCamera {
     );
   }
 
-  /// Orthonormal camera basis `(right, trueUp, forward)` in `.fscene` world
-  /// space (`+X` right, `+Y` up, `+Z` forward).
+  /// Orthonormal camera basis `(right, trueUp, forward)` in `.fscene` format 6
+  /// right-handed world space (`+X` right, `+Y` up, `-Z` forward).
   (Vector3 right, Vector3 trueUp, Vector3 forward) get basis {
     var forward = target - position;
     final fLen = forward.length;
     if (fLen <= 1e-8) {
-      forward = Vector3(0, 0, 1);
+      forward = Vector3(0, 0, -1);
     } else {
       forward /= fLen;
     }
-    var right = up.cross(forward);
+    var right = forward.cross(up);
     var rLen = right.length;
     if (rLen <= 1e-6) {
       final fallback = forward.x.abs() < 0.9
           ? Vector3(1, 0, 0)
           : Vector3(0, 0, 1);
-      right = fallback.cross(forward);
+      right = forward.cross(fallback);
       rLen = right.length;
     }
     right /= rLen;
-    final trueUp = forward.cross(right)..normalize();
+    final trueUp = right.cross(forward)..normalize();
     return (right, trueUp, forward);
   }
 

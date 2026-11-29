@@ -289,7 +289,8 @@ DartNativeDie addDartNativeDie(
   final top = geo.numbered.reduce((a, c) => a.value! >= c.value! ? a : c);
   final tilt = faceUpRotation(top.normal);
   final g = tilt.asRotationMatrix() * top.up;
-  final rest = Quaternion.axisAngle(Vector3(0, 1, 0), -atan2(g.x, g.z)) * tilt;
+  final rest =
+      Quaternion.axisAngle(Vector3(0, 1, 0), -atan2(-g.x, -g.z)) * tilt;
   final m = rest.asRotationMatrix();
   var minY = double.infinity;
   for (final p in geo.vertices) {

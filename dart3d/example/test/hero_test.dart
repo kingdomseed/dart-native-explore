@@ -245,7 +245,7 @@ void main() {
       expect(doc.nodes.values.where((n) => n.name == 'showcase.slab'), isEmpty);
     });
 
-    test('camera sits on the pivot −Z at the framed distance, hero lens', () {
+    test('camera sits on the pivot +Z at the framed distance, hero lens', () {
       final pivot = doc.nodes[hero.pivot]!;
       final cam = pivot.children
           .map((id) => doc.nodes[id]!)
@@ -253,7 +253,7 @@ void main() {
       final t = cam.transform as TrsTransform;
       expect(t.translation.x, 0);
       expect(t.translation.y, 0);
-      expect(t.translation.z, closeTo(-hero.distance, 1e-4));
+      expect(t.translation.z, closeTo(hero.distance, 1e-4));
       final comp = cam.components.firstWhere((c) => c.type == 'camera');
       expect((comp.properties['fovRadiansY']! as DoubleValue).value, heroFovY);
       // Zoomed out: the boom is well past the showcase's 2.8 × radius.
@@ -284,8 +284,8 @@ void main() {
         yaw: pi,
         pitch: 0,
       );
-      expect(front.z, closeTo(-10, 1e-5));
-      expect(back.z, closeTo(10, 1e-5));
+      expect(front.z, closeTo(10, 1e-5));
+      expect(back.z, closeTo(-10, 1e-5));
     });
 
     test('glow ops re-send the textured material with a new factor', () {

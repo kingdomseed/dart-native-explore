@@ -62,11 +62,11 @@ void main() {
         }
       });
 
-      test('numeral frames lie in the face, right = n × up', () {
+      test('numeral frames lie in the face, right = up × n', () {
         for (final f in geo.numbered) {
           expect(f.up.length, closeTo(1, 1e-6));
           expect(f.up.dot(f.normal), closeTo(0, 1e-6));
-          expect(f.right.dot(f.normal.cross(f.up)), closeTo(1, 1e-6));
+          expect(f.right.dot(f.up.cross(f.normal)), closeTo(1, 1e-6));
           expect(f.inradius, greaterThan(0));
           expect(f.em, greaterThan(f.inradius));
           expect(f.label(kind), isNotNull);

@@ -138,7 +138,7 @@ const double kLookSpotIntensity = 4.5;
 
 /// The directional light's travel direction: 30° off the board's
 /// normal, from the upper left.
-final Vector3 kLookLightTravel = Vector3(0.35, -0.35, 0.87)..normalize();
+final Vector3 kLookLightTravel = Vector3(0.35, -0.35, -0.87)..normalize();
 
 /// Radiance of the constant environment, and of the sky behind the board.
 const double kLookIblRadiance = 0.5;
@@ -199,7 +199,7 @@ const double kLookBoardBottom = -5.5;
 const double kLookFiducial = 0.4;
 
 const double _shadowOccluderX = -1.5;
-const double _shadowOccluderZ = -1.5;
+const double _shadowOccluderZ = 1.5;
 
 double _col(int i) => _left + i * _cell;
 
@@ -540,7 +540,7 @@ SceneDocument buildLookReference(LookVariant variant, {required double aspect}) 
   if (variant.pointLight) {
     doc.createNode(
       name: 'look.point',
-      transform: TrsTransform(translation: Vector3(-2, _yLights, -1)),
+      transform: TrsTransform(translation: Vector3(-2, _yLights, 1)),
       components: [
         ComponentSpec(
           'pointLight',
@@ -557,14 +557,14 @@ SceneDocument buildLookReference(LookVariant variant, {required double aspect}) 
   if (variant.spotLight) {
     doc.createNode(
       name: 'look.spot',
-      transform: TrsTransform(translation: Vector3(0, _yLights, -1.5)),
+      transform: TrsTransform(translation: Vector3(0, _yLights, 1.5)),
       components: [
         ComponentSpec(
           'spotLight',
           properties: {
             'color': ColorValue(1, 1, 1, 1),
             'intensity': DoubleValue(kLookSpotIntensity),
-            'direction': Vec3Value(Vector3(0, 0, 1)),
+            'direction': Vec3Value(Vector3(0, 0, -1)),
             'range': DoubleValue(6),
             'innerConeAngle': DoubleValue(kLookSpotInner),
             'outerConeAngle': DoubleValue(kLookSpotOuter),
@@ -582,7 +582,7 @@ SceneDocument buildLookReference(LookVariant variant, {required double aspect}) 
       translation: Vector3(
         (kLookBoardLeft + kLookBoardRight) / 2,
         (kLookBoardTop + kLookBoardBottom) / 2,
-        -distance,
+        distance,
       ),
     ),
     components: [

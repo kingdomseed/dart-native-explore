@@ -70,17 +70,17 @@ final class HeroScene {
 
 /// The pivot rotation for an orbit at [yaw] / [pitch]: yaw about world
 /// up, then the elevation about the pivot's right axis (the camera
-/// sits on the pivot's −Z side looking +Z, so +pitch raises it).
+/// sits on the pivot's +Z side looking −Z, so −pitch raises it).
 Quaternion heroPivotRotation(double yaw, double pitch) =>
     Quaternion.axisAngle(Vector3(0, 1, 0), yaw) *
-    Quaternion.axisAngle(Vector3(1, 0, 0), pitch);
+    Quaternion.axisAngle(Vector3(1, 0, 0), -pitch);
 
-/// The camera's pivot-local pose for [framing]: on the pivot's −Z axis
-/// at the boom distance, looking +Z, turned by the framing's aim offsets.
+/// The camera's pivot-local pose for [framing]: on the pivot's +Z axis
+/// at the boom distance, looking −Z, turned by the framing's aim offsets.
 (Vector3, Quaternion) heroCameraPose(HeroFraming framing) => (
-  Vector3(0, 0, -framing.distance),
-  Quaternion.axisAngle(Vector3(0, 1, 0), framing.aimYaw) *
-      Quaternion.axisAngle(Vector3(1, 0, 0), framing.aimDrop),
+  Vector3(0, 0, framing.distance),
+  Quaternion.axisAngle(Vector3(0, 1, 0), -framing.aimYaw) *
+      Quaternion.axisAngle(Vector3(1, 0, 0), -framing.aimDrop),
 );
 
 /// The framing for a view of [aspect] around a subject of [frameRadius].
@@ -104,7 +104,7 @@ Vector3 heroCameraPosition({
     center +
     heroPivotRotation(yaw, pitch)
         .asRotationMatrix()
-        .transformed(Vector3(0, 0, -distance));
+        .transformed(Vector3(0, 0, distance));
 
 /// Builds the hero document for a view of [aspect] (width / height).
 /// [initialYaw] / [initialPitch] author the pivot's first pose so the
@@ -123,9 +123,9 @@ HeroScene? buildHeroScene({
       'dartnative_logo',
       'assets/showcase/dn_logo.fsceneb',
       'hero',
-      // Level and face-on from the glyph's reading side (−Z); the
+      // Level and face-on from the glyph's reading side (+Z); the
       // pivot adds the elevation.
-      cameraDir: (0.0, 0.0, -1.0),
+      cameraDir: (0.0, 0.0, 1.0),
       stage: stage,
     ),
     bytesFor: bytesFor,

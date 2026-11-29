@@ -20,20 +20,20 @@ import 'package:vector_math/vector_math.dart';
 final Vector3 kShardAxis = Vector3(1, 0, 0);
 
 /// The "up" of the numeral printed on the long face with outward normal
-/// [n] (mesh space): across the crystal, `axis × n`. The numeral's
-/// right runs toward the +X tip (`n × up`, the document's screen-right).
+/// [n] (mesh space): across the crystal, `n × axis`. The numeral's
+/// right runs toward the +X tip (`up × n`, the right-handed screen-right).
 /// Rolling about the long axis maps each face's frame onto the next, so
 /// while the +X tip points screen-right every face reads upright from
 /// the top-down camera.
-Vector3 shardGlyphUp(Vector3 n) => kShardAxis.cross(n)..normalize();
+Vector3 shardGlyphUp(Vector3 n) => n.cross(kShardAxis)..normalize();
 
 /// How far the up face's numeral is turned from upright on screen, for
 /// a shard at world [rotation] with face [faceNormal] (mesh space) up:
-/// the signed yaw (radians, −π..π) about world +Y from screen-up (+Z)
+/// the signed yaw (radians, −π..π) about world +Y from screen-up (−Z)
 /// to the numeral's up. Turning the die by `−shardUprightYaw(...)`
 /// about +Y makes it read upright.
 double shardUprightYaw(Quaternion rotation, Vector3 faceNormal) {
   final up = rotation.asRotationMatrix() * shardGlyphUp(faceNormal);
   if (up.x * up.x + up.z * up.z < 1e-12) return 0;
-  return atan2(up.x, up.z);
+  return atan2(-up.x, -up.z);
 }

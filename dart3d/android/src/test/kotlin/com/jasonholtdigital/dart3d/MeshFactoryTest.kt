@@ -115,10 +115,10 @@ class MeshFactoryTest {
     }
 
     @Test
-    fun `wedge maps document z to native z`() {
+    fun `wedge preserves right-handed z`() {
         val wedge = MeshFactory.wedge(MeshFactory.V3(2f, 3f, 4f))
-        assertArrayEquals(floatArrayOf(1f, 3f, -2f), vert(wedge, 2), EPS)
-        assertArrayEquals(floatArrayOf(0f, 0.8f, 0.6f),
+        assertArrayEquals(floatArrayOf(1f, 3f, 2f), vert(wedge, 2), EPS)
+        assertArrayEquals(floatArrayOf(0f, 0.8f, -0.6f),
             normalOf(record(wedge, 2)), EPS)
         assertEquals(1f, record(wedge, 2)[7], 0f)
         assertEquals(0f, record(wedge, 2)[8], 0f)
@@ -126,11 +126,11 @@ class MeshFactoryTest {
     }
 
     @Test
-    fun `ring reflects selected uv positions while preserving uv coordinates`() {
+    fun `ring preserves right-handed positions and uv coordinates`() {
         val ring = MeshFactory.ring(0.25f, 0.5f, segments = 8)
         val selectedUv = record(ring, 1)
         assertEquals(0.5f * kotlin.math.sqrt(0.5f), selectedUv[0], EPS)
-        assertEquals(-0.5f * kotlin.math.sqrt(0.5f), selectedUv[2], EPS)
+        assertEquals(0.5f * kotlin.math.sqrt(0.5f), selectedUv[2], EPS)
         assertArrayEquals(floatArrayOf(0f, 1f, 0f), normalOf(selectedUv), EPS)
         assertEquals(0.125f, selectedUv[7], EPS)
         assertEquals(1f, selectedUv[8], 0f)
@@ -138,31 +138,31 @@ class MeshFactoryTest {
     }
 
     @Test
-    fun `extrude reflects document frames for a native z path`() {
+    fun `extrude preserves right-handed frames for a native z path`() {
         val alongZ = MeshFactory.extrude(
             listOf(MeshFactory.V3(0f, 0f, 1f), MeshFactory.V3(0f, 0f, -1f)),
             asymmetricExtrudeProfile, stations = 2, caps = false)
-        assertArrayEquals(floatArrayOf(0f, -2f, 1f), vert(alongZ, 1), EPS)
-        assertArrayEquals(floatArrayOf(0f, -1f, 0f),
+        assertArrayEquals(floatArrayOf(0f, 2f, 1f), vert(alongZ, 1), EPS)
+        assertArrayEquals(floatArrayOf(0f, 1f, 0f),
             normalOf(record(alongZ, 1)), EPS)
         assertEquals(1f / 3f, record(alongZ, 1)[7], EPS)
         assertEquals(0f, record(alongZ, 1)[8], EPS)
     }
 
     @Test
-    fun `extrude reflects document frames for a native x path`() {
+    fun `extrude preserves right-handed frames for a native x path`() {
         val alongX = MeshFactory.extrude(
             listOf(MeshFactory.V3(-1f, 0f, 0f), MeshFactory.V3(1f, 0f, 0f)),
             asymmetricExtrudeProfile, stations = 2, caps = false)
-        assertArrayEquals(floatArrayOf(-1f, 0f, 2f), vert(alongX, 1), EPS)
-        assertArrayEquals(floatArrayOf(0f, 0f, 1f),
+        assertArrayEquals(floatArrayOf(-1f, 0f, -2f), vert(alongX, 1), EPS)
+        assertArrayEquals(floatArrayOf(0f, 0f, -1f),
             normalOf(record(alongX, 1)), EPS)
         assertEquals(1f / 3f, record(alongX, 1)[7], EPS)
         assertEquals(0f, record(alongX, 1)[8], EPS)
     }
 
     @Test
-    fun `extrude reflects the frame after a bent native path`() {
+    fun `extrude preserves right-handed frame after a bent native path`() {
         val bent = MeshFactory.extrude(
             listOf(
                 MeshFactory.V3(0f, 0f, 0f),
@@ -170,8 +170,8 @@ class MeshFactoryTest {
                 MeshFactory.V3(1f, 0f, -1f),
             ),
             asymmetricExtrudeProfile, stations = 2, caps = false)
-        assertArrayEquals(floatArrayOf(3f, 0f, -1f), vert(bent, 5), EPS)
-        assertArrayEquals(floatArrayOf(1f, 0f, 0f),
+        assertArrayEquals(floatArrayOf(-1f, 0f, -1f), vert(bent, 5), EPS)
+        assertArrayEquals(floatArrayOf(-1f, 0f, 0f),
             normalOf(record(bent, 5)), EPS)
         assertEquals(1f / 3f, record(bent, 5)[7], EPS)
         assertEquals(2.04069f, record(bent, 5)[8], 1e-4f)
@@ -257,16 +257,16 @@ class MeshFactoryTest {
     }
 
     @Test
-    fun `wedge ring and extrude match geometry contracts and mirrored winding`() {
+    fun `wedge ring and extrude match geometry contracts and outward winding`() {
         val wedge = MeshFactory.wedge(MeshFactory.V3(2f, 3f, 4f))
         assertProceduralMesh(
             wedge, 18, 24, floatArrayOf(0f, 1.5f, 0f, 1f, 1.5f, 2f))
         val slope = normalOf(record(wedge, 0))
         assertEquals(0f, slope[0], EPS)
         assertEquals(0.8f, slope[1], EPS)
-        assertEquals(0.6f, slope[2], EPS)
-        assertArrayEquals(floatArrayOf(-1f, 0f, 2f), vert(wedge, 0), EPS)
-        assertArrayEquals(floatArrayOf(1f, 3f, -2f), vert(wedge, 2), EPS)
+        assertEquals(-0.6f, slope[2], EPS)
+        assertArrayEquals(floatArrayOf(-1f, 0f, -2f), vert(wedge, 0), EPS)
+        assertArrayEquals(floatArrayOf(1f, 3f, 2f), vert(wedge, 2), EPS)
         for (v in 4 until 8) {
             assertEquals(0f, record(wedge, v)[1], EPS)
             assertEquals(-1f, normalOf(record(wedge, v))[1], EPS)
@@ -479,7 +479,7 @@ class MeshFactoryTest {
         val r = record(mesh, 0)
         assertEquals(1f, r[0], 0f)
         assertEquals(2f, r[1], 0f)
-        assertEquals(-3f, r[2], 0f) // upstream → native: z mirrored
+        assertEquals(3f, r[2], 0f) // RH format 6: z passes verbatim
         val qLen = sqrt(r[3] * r[3] + r[4] * r[4] +
             r[5] * r[5] + r[6] * r[6])
         assertEquals(1f, qLen, 1e-4f)
@@ -493,9 +493,9 @@ class MeshFactoryTest {
         assertEquals(0f, r[13], 0f)
         assertEquals(0f, r[14], 0f)
 
-        // Single decoded (mirrored) position → degenerate bounds.
+        // Single decoded RH position → degenerate bounds.
         assertArrayEquals(
-            floatArrayOf(1f, 2f, -3f, 0f, 0f, 0f), mesh.bounds, EPS)
+            floatArrayOf(1f, 2f, 3f, 0f, 0f, 0f), mesh.bounds, EPS)
     }
 
     @Test
@@ -594,8 +594,8 @@ class MeshFactoryTest {
     }
 
     @Test
-    fun `positionsFromPayload mirrors z except on p3t4`() {
-        // p3t4 is already native space — positions pass verbatim.
+    fun `positionsFromPayload preserves z in RH and mirrors z when legacyLeftHanded`() {
+        // p3t4 is always native space — positions pass verbatim even with mirrorZ.
         assertArrayEquals(
             floatArrayOf(1f, 2f, 3f, -4f, 0.5f, 7f),
             MeshFactory.positionsFromPayload(
@@ -603,19 +603,23 @@ class MeshFactoryTest {
                     1f, 2f, 3f, 0f, 0f, 0f, 1f,
                     -4f, 0.5f, 7f, 0f, 0f, 0f, 1f,
                 ),
-                "p3t4"),
+                "p3t4", mirrorZ = true),
             0f)
-        // Upstream layouts decode into native space with z negated.
+        val unskinned = wire(
+            1f, 2f, 3f,
+            0f, 0f, 1f,
+            0f, 0f,
+            1f, 1f, 1f, 1f,
+        )
+        // Format 6 RH: z passes verbatim.
+        assertArrayEquals(
+            floatArrayOf(1f, 2f, 3f),
+            MeshFactory.positionsFromPayload(unskinned, "unskinned"),
+            0f)
+        // legacyLeftHanded: z negates.
         assertArrayEquals(
             floatArrayOf(1f, 2f, -3f),
-            MeshFactory.positionsFromPayload(
-                wire(
-                    1f, 2f, 3f,
-                    0f, 0f, 1f,
-                    0f, 0f,
-                    1f, 1f, 1f, 1f,
-                ),
-                "unskinned"),
+            MeshFactory.positionsFromPayload(unskinned, "unskinned", mirrorZ = true),
             0f)
     }
 

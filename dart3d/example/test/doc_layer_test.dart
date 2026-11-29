@@ -534,13 +534,15 @@ void main() {
         },
       };
       final migrated = migrateFscene(json);
-      expect(migrated['fscene'], 5);
+      expect(migrated['fscene'], currentFsceneVersion);
       final resources = migrated['resources'] as Map;
       expect((resources['geo:0000000000000'] as Map)['legacyWinding'], isTrue);
-      // Only indexed geometry is flagged — an index-less mesh reads as-is.
+      // Upstream scene 0.5.0 flags all vertex-backed v4 geometry (indexed or
+      // unindexed) with legacyWinding and legacyLeftHanded.
+      expect((resources['geo:0000000000003'] as Map)['legacyWinding'], isTrue);
       expect(
-        (resources['geo:0000000000003'] as Map).containsKey('legacyWinding'),
-        isFalse,
+        (resources['geo:0000000000003'] as Map)['legacyLeftHanded'],
+        isTrue,
       );
     });
 
@@ -555,7 +557,7 @@ void main() {
         },
       };
       final migrated = migrateFscene(v1('left'));
-      expect(migrated['fscene'], 5);
+      expect(migrated['fscene'], currentFsceneVersion);
       expect(migrated['stage'], isNot(contains('handedness')));
       expect(
         () => migrateFscene(v1('right')),
@@ -583,12 +585,12 @@ void main() {
       final doc = readFscene('''
       {
         // a doc-level comment
-        "fscene": 5,
+        "fscene": 6,
         "documentId": "${DocumentId(Uint8List(16)).toToken()}",
         "stage": {}, /* trailing block comment */
       }
       ''');
-      expect(doc.formatVersion, 5);
+      expect(doc.formatVersion, currentFsceneVersion);
     });
   });
 

@@ -347,10 +347,10 @@ class SphereEmitterShape(
         }
         s.posX[index] = (dx * magnitude).toFloat()
         s.posY[index] = (dy * magnitude).toFloat()
-        s.posZ[index] = (-dz * magnitude).toFloat()
+        s.posZ[index] = (dz * magnitude).toFloat()
         s.velX[index] = dx.toFloat()
         s.velY[index] = dy.toFloat()
-        s.velZ[index] = (-dz).toFloat()
+        s.velZ[index] = dz.toFloat()
     }
 }
 
@@ -362,13 +362,13 @@ class ConeEmitterShape(
         val theta = 2.0 * PI * s.randomFor(index, SALT_B)
         s.posX[index] = (rr * cos(theta)).toFloat()
         s.posY[index] = 0f
-        s.posZ[index] = (-rr * sin(theta)).toFloat()
+        s.posZ[index] = (rr * sin(theta)).toFloat()
         val cosT = 1.0 - s.randomFor(index, SALT_C) * (1.0 - cos(angle))
         val sinT = sqrt(max(0.0, 1.0 - cosT * cosT))
         val phi = 2.0 * PI * s.randomFor(index, SALT_D)
         s.velX[index] = (sinT * cos(phi)).toFloat()
         s.velY[index] = cosT.toFloat()
-        s.velZ[index] = (-sinT * sin(phi)).toFloat()
+        s.velZ[index] = (sinT * sin(phi)).toFloat()
     }
 }
 
@@ -382,9 +382,7 @@ class BoxEmitterShape(halfExtents: FloatArray, direction: FloatArray) :
         val rz = s.randomFor(index, SALT_C)
         s.posX[index] = (-he[0] + 2f * he[0] * rx).toFloat()
         s.posY[index] = (-he[1] + 2f * he[1] * ry).toFloat()
-        // uniform over [-hz, +hz], mirrored — same distribution, the
-        // consistent LH→RH sign convention.
-        s.posZ[index] = -(-he[2] + 2f * he[2] * rz).toFloat()
+        s.posZ[index] = (-he[2] + 2f * he[2] * rz).toFloat()
         s.velX[index] = dir[0]; s.velY[index] = dir[1]; s.velZ[index] = dir[2]
     }
 }
@@ -551,19 +549,15 @@ class TurbulenceModule(
         val oy = scroll[1] * time * frequency
         val oz = scroll[2] * time * frequency
         for (i in 0 until s.aliveCount) {
-            // Positions and scroll are z-mirrored into Filament space;
-            // curl noise isn't reflection-symmetric, so sample the
-            // field at the WIRE coordinate (unmirror z) and mirror the
-            // returned curl's z back — the Dart/wire-space field.
             noiseCurl3(
                 s.posX[i] * frequency - ox,
                 s.posY[i] * frequency - oy,
-                -(s.posZ[i] * frequency - oz),
+                s.posZ[i] * frequency - oz,
                 seed = seed, out = curl,
             )
             s.velX[i] += (curl[0] * strength * dt).toFloat()
             s.velY[i] += (curl[1] * strength * dt).toFloat()
-            s.velZ[i] -= (curl[2] * strength * dt).toFloat()
+            s.velZ[i] += (curl[2] * strength * dt).toFloat()
         }
     }
 }
@@ -899,10 +893,8 @@ class ParticleSystem(
         val az = s.randomFor(index, SALT_AXIS_Z) * 2.0 - 1.0
         val at = s.randomFor(index, SALT_AXIS_THETA) * 2.0 * PI
         val ar = sqrt(max(0.0, 1.0 - az * az))
-        // LH tumble axis → RH under the wire z-mirror convention the
-        // quaternion mapping uses: (-x, -y, z), angle unchanged.
-        s.axisX[index] = (-ar * cos(at)).toFloat()
-        s.axisY[index] = (-ar * sin(at)).toFloat()
+        s.axisX[index] = (ar * cos(at)).toFloat()
+        s.axisY[index] = (ar * sin(at)).toFloat()
         s.axisZ[index] = az.toFloat()
 
         for (module in modules) {
@@ -962,11 +954,11 @@ object ParticleSpec {
             a[0].toFloat(), a[1].toFloat(), a[2].toFloat()) else fallback
     }
 
-    /** vec3 direction field read into engine space (z negated). */
+    /** vec3 direction field read into right-handed engine space. */
     fun vec3Dir(p: JSONObject, key: String, fallback: FloatArray): FloatArray {
         val a = p.tag(key).d3Vec3()
         return if (a != null && a.size >= 3) floatArrayOf(
-            a[0].toFloat(), a[1].toFloat(), (-a[2]).toFloat()) else fallback
+            a[0].toFloat(), a[1].toFloat(), a[2].toFloat()) else fallback
     }
 
     fun color(p: JSONObject, key: String, fallback: FloatArray): FloatArray =
@@ -1820,12 +1812,8 @@ class MeshParticleRuntime(
         val dx = vx / speed; val dy = vy / speed; val dz = vz / speed
         val dotUp = dy.coerceIn(-1f, 1f)
         val align: FloatArray
-        // The velocity axis is already z-mirrored (S·v); a rotation
-        // about a mirrored axis needs the negated angle
-        // (S·R(a,θ)·S = R(S·a, −θ)) — the tumble path instead stores
-        // (−x,−y,z) with the angle unchanged.
         if (dotUp > 1f - 1e-6f) {
-            align = quatAxisAngle(dx, dy, dz, -s.rotation[i])
+            align = quatAxisAngle(dx, dy, dz, s.rotation[i])
             return align
         }
         if (dotUp < -1f + 1e-6f) {
@@ -1839,7 +1827,7 @@ class MeshParticleRuntime(
             align = quatAxisAngle(ax, ay, az,
                 acos(dotUp.toDouble()).toFloat())
         }
-        val spin = quatAxisAngle(dx, dy, dz, -s.rotation[i])
+        val spin = quatAxisAngle(dx, dy, dz, s.rotation[i])
         return quatMul(spin, align)
     }
 

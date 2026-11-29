@@ -75,8 +75,8 @@ void main() {
         expect(up.dot(shardGlyphUp(n)), closeTo(1, 1e-5), reason: '$n');
         // Right is the long axis — the numeral's baseline runs along it.
         expect(right.dot(kShardAxis), closeTo(1, 1e-5), reason: '$n');
-        // The document's screen-right convention (n × up): not mirrored.
-        expect(right.dot(n.cross(up)), closeTo(1, 1e-5), reason: '$n');
+        // Right-handed screen-right convention (up × n): not mirrored.
+        expect(right.dot(up.cross(n)), closeTo(1, 1e-5), reason: '$n');
       }
     });
 
@@ -85,8 +85,8 @@ void main() {
       final (face, _) = shardFaceMap.top(Quaternion.identity());
       expect(face.value, 4);
       final up = shardGlyphUp(face.normal);
-      // Screen-up is document +Z on the top-down camera.
-      expect(up.z, closeTo(1, 1e-6));
+      // Screen-up is document −Z on the top-down RH camera.
+      expect(up.z, closeTo(-1, 1e-6));
       expect(shardUprightYaw(Quaternion.identity(), face.normal), 0);
     });
 
@@ -277,8 +277,8 @@ void main() {
       final w = layout.screenVelocityToWorld(1000, -500, y: h);
       final k = layout.cameraHeight / (layout.cameraHeight - h);
       expect(w.x, closeTo(1000 / (layout.pxPerUnit * k), 1e-4));
-      // Screen-up (−y) is world +Z.
-      expect(w.z, closeTo(500 / (layout.pxPerUnit * k), 1e-4));
+      // Screen-up (−y) is world −Z.
+      expect(w.z, closeTo(-500 / (layout.pxPerUnit * k), 1e-4));
       expect(w.y, 0);
     });
 

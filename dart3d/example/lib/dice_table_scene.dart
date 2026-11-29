@@ -355,12 +355,12 @@ DiceTableScene? buildDiceTable({
       root: true,
     );
     dieNodes.add(node);
-    // Held level with its reading side (−Z) to the camera, screen-up
-    // (+Z) its up, turned a little per die so the set doesn't look
+    // Held level with its reading side (+Z) to the camera, screen-up
+    // (−Z) its up, turned a little per die so the set doesn't look
     // stamped.
     final roll = (rng.nextDouble() - 0.5) * 2 * 12 * pi / 180;
     final facing =
-        Quaternion.axisAngle(Vector3(1, 0, 0), pi / 2) *
+        Quaternion.axisAngle(Vector3(1, 0, 0), -pi / 2) *
         Quaternion.axisAngle(Vector3(0, 0, 1), roll);
     facings.add(facing);
     if (logoDoc == null) {
@@ -461,7 +461,7 @@ DiceTableScene? buildDiceTable({
   // clear coats and bevels to catch.
   composed.createNode(
     name: 'table.key',
-    transform: TrsTransform(rotation: aimAlong(Vector3(0.55, -1.0, -0.62))),
+    transform: TrsTransform(rotation: aimAlong(Vector3(0.55, -1.0, 0.62))),
     components: [
       ComponentSpec(
         'directionalLight',

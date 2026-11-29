@@ -105,26 +105,35 @@ enum D3Wire {
         Float(bitPattern: u32LE(d, offset))
     }
 
-    // MARK: - LH → RH coordinate conversion (z-mirror)
+    // MARK: - Right-handed `.fscene` format 6 → SceneKit (identity)
 
     static func position(_ t: [Double]) -> SCNVector3 {
-        SCNVector3(Float(t[0]), Float(t[1]), Float(-t[2]))
+        SCNVector3(Float(t[0]), Float(t[1]), Float(t[2]))
     }
 
     static func quaternion(_ r: [Double]) -> SCNQuaternion {
-        SCNQuaternion(Float(-r[0]), Float(-r[1]), Float(r[2]), Float(r[3]))
+        SCNQuaternion(Float(r[0]), Float(r[1]), Float(r[2]), Float(r[3]))
     }
 
     static func scale(_ s: [Double]) -> SCNVector3 {
         SCNVector3(Float(s[0]), Float(s[1]), Float(s[2]))
     }
 
-    /// `S·M·S` with `S = diag(1,1,−1,1)` — negates every element whose
-    /// row or column (but not both) is the z axis. Input is the
-    /// column-major 16-element `Matrix4` storage.
+    /// Column-major 16-element `Matrix4` storage → `SCNMatrix4`.
     static func matrix(_ m: [Double]) -> SCNMatrix4 {
+        let f = m.map(Float.init)
+        return SCNMatrix4(
+            m11: f[0], m12: f[1], m13: f[2], m14: f[3],
+            m21: f[4], m22: f[5], m23: f[6], m24: f[7],
+            m31: f[8], m32: f[9], m33: f[10], m34: f[11],
+            m41: f[12], m42: f[13], m43: f[14], m44: f[15]
+        )
+    }
+
+    /// `S·M·S` with `S = diag(1,1,−1,1)` — used only for `legacyLeftHanded`
+    /// skin inverse-bind matrices migrated from `.fscene` format ≤ 5.
+    static func mirrorMatrix(_ m: [Double]) -> SCNMatrix4 {
         var f = m.map(Float.init)
-        // Element m[i][j] lives at f[j*4 + i] (column-major).
         for j in 0..<4 {
             for i in 0..<4 {
                 if (i == 2) != (j == 2) { f[j * 4 + i] = -f[j * 4 + i] }

@@ -173,16 +173,16 @@ const importedDice = [
   // Camera + lights + studio environment — the injected support rig,
   // all minted in the document's own id space. The boom direction the
   // screen rewrites along is the authored target→camera vector.
-  final cameraOffset = Vector3(0, radius * 0.85, -radius * 2.6);
+  final cameraOffset = Vector3(0, radius * 0.85, radius * 2.6);
   final camera = doc.createNode(
     name: 'camera',
     transform: TrsTransform(
       translation: Vector3(
         center.x,
         center.y + radius * 0.85,
-        center.z - radius * 2.6,
+        center.z + radius * 2.6,
       ),
-      rotation: Quaternion.axisAngle(Vector3(1, 0, 0), 0.32),
+      rotation: Quaternion.axisAngle(Vector3(1, 0, 0), -0.32),
     ),
     components: [
       ComponentSpec(
@@ -200,8 +200,8 @@ const importedDice = [
   doc.createNode(
     name: 'key',
     transform: TrsTransform(
-      // Travels down and away from the camera (upstream +Z travel).
-      rotation: aimAlong(Vector3(0.152, -0.507, 0.848)),
+      // Travels down and away from the camera (−Z travel).
+      rotation: aimAlong(Vector3(0.152, -0.507, -0.848)),
     ),
     components: [
       ComponentSpec(
