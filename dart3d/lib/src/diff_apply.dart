@@ -398,7 +398,7 @@ Map<String, Object?> encodeAnimationSpec(
 /// Ordinary channels retain upstream decoding, including unknown-kind rejection.
 AnimationSpec decodeAnimationSpec(LocalId id, Map<String, Object?> entry) {
   final ordinary = decodeDocument(<String, dynamic>{
-    'fscene': 5,
+    'fscene': currentFsceneVersion,
     'documentId': DocumentId(Uint8List(16)).toToken(),
     'stage': <String, dynamic>{},
     'animations': {

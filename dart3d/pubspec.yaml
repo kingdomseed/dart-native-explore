@@ -13,7 +13,6 @@ environment:
 dependencies:
   dartnative: ^1.0.0
   ffi: ^2.1.0
-  scene: ^0.3.0
   vector_math: ^2.1.4
 
 # dartnative plugin registrant — consumed by the SDK's injectPlugins
@@ -37,9 +36,3 @@ dartnative:
 dev_dependencies:
   test: ^1.25.0
   image: ^4.0.0
-
-# DartNative SDK's closed engine platform .dill compiles `archive: 3.6.1`,
-# whereas `scene: ^0.3.0` declares `archive: ^4.0.7`. Override to 3.6.1 so
-# `dn pub get` resolves cleanly against the SDK's bundled archive package.
-dependency_overrides:
-  archive: 3.6.1

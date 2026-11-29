@@ -1,31 +1,23 @@
-/// dart3d's scene-model surface, imported from `package:scene`'s component
-/// libraries rather than its `package:scene/scene.dart` barrel.
+/// dart3d's vendored scene-document model (`.fscene` format 6, right-handed
+/// world space matching `flutter_scene` 0.25 / `scene` 0.5.0).
 ///
-/// Why: DartNative's `flutter_patched_sdk` `platform.dill` bakes in the
-/// Dart SDK's vendored `pkg/archive` (a pre-4.x API), and platform
-/// libraries shadow `package:` resolution at kernel-compile time — so
-/// `package:archive` always resolves to the baked copy regardless of the
-/// version `pubspec.lock` selects. `scene.dart` exports
-/// `src/binary/fsceneb.dart`, which invokes `const GZipEncoder()`; the
-/// baked archive's `GZipEncoder` has no const constructor, so importing
-/// `package:scene/scene.dart` fails the DartNative kernel build no matter
-/// what `archive` version is resolved. The component libraries below are
-/// the same public types with the same identities, and none of them reach
-/// `fsceneb.dart` (the only `package:archive` consumer in `scene`).
-///
-/// Keep all `package:scene` imports routed through this file. Do not add
-/// `package:scene/scene.dart` imports anywhere in dart3d or its consumers
-/// until the DartNative SDK stops shadowing `package:archive`.
+/// Vendored from `bdero/flutter_scene` (`packages/scene`, MIT) with
+/// `package:archive` replaced by `dart:io` `gzip` so `dart3d` has zero
+/// `package:archive` dependency and requires no `dependency_overrides` in
+/// consumer apps on DartNative.
 library;
 
-export 'package:scene/src/compose/compose.dart';
-export 'package:scene/src/diff.dart';
-export 'package:scene/src/id.dart';
-export 'package:scene/src/json/canonical.dart';
-export 'package:scene/src/json/fscene_json.dart';
-export 'package:scene/src/json/jsonc.dart';
-export 'package:scene/src/json/property_json.dart';
-export 'package:scene/src/physics/sim_types.dart' show CharacterMovement;
-export 'package:scene/src/property_value.dart';
-export 'package:scene/src/scene_document.dart';
-export 'package:scene/src/specs.dart';
+export 'scene/binary/fsceneb.dart' show kFscenebVersion, writeFsceneb;
+export 'scene/compose/compose.dart';
+export 'scene/diff.dart';
+export 'scene/id.dart';
+export 'scene/json/canonical.dart';
+export 'scene/json/fscene_json.dart';
+export 'scene/json/jsonc.dart';
+export 'scene/json/property_json.dart';
+export 'scene/log.dart';
+export 'scene/mesh_grid_split.dart';
+export 'scene/physics/sim_types.dart' show CharacterMovement;
+export 'scene/property_value.dart';
+export 'scene/scene_document.dart';
+export 'scene/specs.dart';

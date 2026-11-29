@@ -9,7 +9,7 @@
 import 'dart:math' show sqrt;
 import 'dart:typed_data';
 
-import 'package:scene/src/log.dart' show sceneLog;
+import '../scene/log.dart' show sceneLog;
 
 import 'accessor.dart';
 import 'constants.dart';
