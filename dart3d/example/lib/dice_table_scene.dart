@@ -217,27 +217,30 @@ final class DiceTableSpec {
 Future<(DiceTableScene?, List<String>)> buildDiceTableInBackground({
   Uint8List? logo,
   DiceTableSpec spec = const DiceTableSpec(),
+  List<String> diceKinds = kDiceOrder,
 }) => Isolate.run(() {
   final log = <String>[];
   final scene = buildDiceTable(
     bytesFor: (key) => key == kLogoAsset ? logo : null,
     log: log.add,
     spec: spec,
+    diceKinds: diceKinds,
   );
   return (scene, log);
 });
 
 /// Builds the table document: the Obsidian tray, walls and ceiling
-/// fitted to [layout], the seven DartNative dice with a logo inside
-/// each, camera, lights, environment. [bytesFor] supplies the logo
-/// asset (the dice are procedural; without it they're built logo-less);
-/// [spec] tunes the physics. The screen refits the layout to its real
-/// size.
+/// fitted to [layout], the requested [diceKinds] (defaulting to the
+/// seven DartNative dice) with a logo inside each, camera, lights,
+/// environment. [bytesFor] supplies the logo asset (the dice are
+/// procedural; without it they're built logo-less); [spec] tunes the
+/// physics. The screen refits the layout to its real size.
 DiceTableScene? buildDiceTable({
   Uint8List? Function(String key)? bytesFor,
   void Function(String message)? log,
   DiceTableSpec spec = const DiceTableSpec(),
   TrayLayout? layout,
+  List<String> diceKinds = kDiceOrder,
 }) {
   final sw = Stopwatch()..start();
   final host = SceneDocument();
@@ -324,10 +327,14 @@ DiceTableScene? buildDiceTable({
     ccdEnabled: true,
   );
 
-  final built = [
-    for (final kind in kDiceOrder)
-      addDartNativeDie(host, kind, look: spec.shell),
-  ];
+  final requested = diceKinds.isEmpty ? kDiceOrder : diceKinds;
+  final templates = <String, DartNativeDie>{};
+  final kindCounts = <String, int>{};
+  for (final kind in requested) {
+    kindCounts[kind] = (kindCounts[kind] ?? 0) + 1;
+    templates.putIfAbsent(kind, () => addDartNativeDie(host, kind, look: spec.shell));
+  }
+  final built = [for (final kind in requested) templates[kind]!];
   final diceMs = sw.elapsedMilliseconds;
   final slots = fit.rack(
     built.length,
@@ -343,15 +350,25 @@ DiceTableScene? buildDiceTable({
   final logoNodes = <LocalId?>[];
   TransformSpec? firstLogoTransform;
   final facings = <Quaternion>[];
+  final seenByKind = <String, int>{};
   for (final (i, d) in built.indexed) {
     final (x, z) = slots[i];
+    final seen = (seenByKind[d.kind] ?? 0) + 1;
+    seenByKind[d.kind] = seen;
+    final nodeName = (kindCounts[d.kind] ?? 1) > 1
+        ? 'die.${d.kind}.$seen'
+        : 'die.${d.kind}';
     final node = host.createNode(
-      name: 'die.${d.kind}',
+      name: nodeName,
       transform: TrsTransform(
         translation: Vector3(x, d.restY, z),
         rotation: d.restRotation,
       ),
-      components: [d.mesh, dieCollider(), dieBody()],
+      components: [
+        ComponentSpec(d.mesh.type, properties: Map.of(d.mesh.properties)),
+        dieCollider(),
+        dieBody(),
+      ],
       root: true,
     );
     dieNodes.add(node);
@@ -369,7 +386,7 @@ DiceTableScene? buildDiceTable({
     }
     final scale = kLogoFill * d.inradius / kLogoHalfDiagonal;
     final logo = host.createNode(
-      name: 'die.${d.kind}.logo',
+      name: '$nodeName.logo',
       transform: TrsTransform(
         rotation: d.restRotation.conjugated() * facing,
         scale: Vector3.all(scale),

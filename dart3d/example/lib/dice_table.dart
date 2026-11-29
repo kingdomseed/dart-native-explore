@@ -16,20 +16,22 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:dart3d/dart3d.dart';
 import 'package:dartnative/canvas.dart' as ui;
 import 'package:dartnative/dartnative.dart';
 import 'package:vector_math/vector_math.dart' hide Colors;
 
-import 'back_chevron.dart';
 import 'dice_obsidian_tray.dart';
 import 'dice_settle.dart';
 import 'dice_shard_d4.dart';
 import 'dice_table_scene.dart';
 import 'dice_throw.dart';
 import 'dice_tray_layout.dart';
+import 'mythic_dice_bridge.dart';
 
 /// Hidden `--dart-define=DART3D_DICE_THROW=<scale>` multiplier on the
 /// throw speed — device testing of hard throws (walls must hold).
@@ -54,21 +56,12 @@ const double _gateKick = 2.5, _gateHardClose = 4.5;
 /// How long the dice take to rise to the hover plane when picked up.
 const double _liftTime = 0.2;
 
-/// Height of the top chrome pills (Back, Reset).
-const double _pillHeight = 36;
-
-/// The Roll pill's size (17 pt label, 44×14 padding).
-const double _rollWidth = 132, _rollHeight = 48;
-
 /// The idle hint.
-const _hint = 'Drag to throw · hold to pick up';
+const _hint = 'Type notation above, tap a preset, or drag to throw';
 
-/// The dice screen.
+/// The Mythic Dice roller + 3D obsidian dice overlay tab.
 class DiceTableScreen extends StatefulWidget {
-  const DiceTableScreen({super.key, required this.onBack, this.quality});
-
-  /// Returns to the hero — the top-left Back pill.
-  final VoidCallback onBack;
+  const DiceTableScreen({super.key, this.quality});
 
   /// The `DART3D_QUALITY` boot tier — null runs the widget defaults.
   final SceneQuality? quality;
@@ -123,9 +116,23 @@ class _DiceTableScreenState extends State<DiceTableScreen>
   int? _total;
   String _breakdown = '';
 
+  /// Mythic Dice parser integration.
+  final _exprController = TextEditingController(text: '2d6+4');
+  late final MythicDiceEngine _engine = MythicDiceEngine(
+    onPhysicalRoll: _performPhysicalRoll,
+  );
+  Uint8List? _logoBytes;
+  List<String> _activeDiceKinds = List<String>.of(kDiceOrder);
+  bool _isRollingExpression = false;
+  Completer<List<int>>? _pendingPhysicalRoll;
+  MythicRollRecord? _lastRecord;
+  final List<MythicRollRecord> _history = [];
+  String? _inputError;
+
   /// The fitted tray, and the view geometry it was fitted to.
   late TrayLayout _layout;
   Size _view = Size.zero;
+  EdgeInsets _lastInsets = EdgeInsets.zero;
   (double, double, double, double, double, double)? _fitKey;
   bool _racked = false;
 
@@ -175,7 +182,16 @@ class _DiceTableScreenState extends State<DiceTableScreen>
   /// Builds the table off the UI isolate — the dice's atlases and meshes
   /// take about a second on a phone — then loads it.
   Future<void> _build() async {
-    final logo = loadAssetBytes(kLogoAsset);
+    _logoBytes ??= loadAssetBytes(kLogoAsset);
+    await _loadDiceKinds(kDiceOrder, initialLoad: true);
+  }
+
+  Future<bool> _loadDiceKinds(
+    List<String> kinds, {
+    bool initialLoad = false,
+  }) async {
+    final logo = _logoBytes ?? loadAssetBytes(kLogoAsset);
+    _logoBytes = logo;
     final spec = _spec;
     final sw = Stopwatch()..start();
     var messages = <String>[];
@@ -184,19 +200,33 @@ class _DiceTableScreenState extends State<DiceTableScreen>
       (scene, messages) = await buildDiceTableInBackground(
         logo: logo,
         spec: spec,
+        diceKinds: kinds,
       );
     } catch (e) {
       dnLog('dart3d: dice table — background build failed ($e); inline');
-      scene = buildDiceTable(bytesFor: loadAssetBytes, log: dnLog, spec: spec);
+      scene = buildDiceTable(
+        bytesFor: loadAssetBytes,
+        log: dnLog,
+        spec: spec,
+        diceKinds: kinds,
+      );
     }
     messages.forEach(dnLog);
     dnLog('dart3d: dice table ready after ${sw.elapsedMilliseconds} ms');
-    if (!mounted) return;
+    if (!mounted) return false;
     if (scene == null) {
       setState(() => _status = 'Couldn’t build the table — see log');
-      return;
+      return false;
     }
+    _rollId++;
+    _settleTimer?.cancel();
+    _dropHeld();
+    _stopTurn();
+    _poses.clear();
+    _values.clear();
+    _nudges.clear();
     _scene = scene;
+    _activeDiceKinds = List<String>.of(kinds);
     _layout = scene.layout;
     final load = Stopwatch()..start();
     _controller.loadDocument(scene.document);
@@ -204,12 +234,110 @@ class _DiceTableScreenState extends State<DiceTableScreen>
       'dart3d: dice table handed to the view in '
       '${load.elapsedMilliseconds} ms',
     );
-    _events = _controller.physicsEvents.listen(_onPhysicsEvent);
-    setState(() => _status = _hint);
+    _events ??= _controller.physicsEvents.listen(_onPhysicsEvent);
+    if (!initialLoad && !_view.isEmpty) {
+      _fitKey = null;
+      _racked = true;
+      _fit(_view, _lastInsets);
+    }
+    if (initialLoad) {
+      setState(() => _status = _hint);
+    }
+    return true;
+  }
+
+  bool _sameKinds(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  Future<List<int>> _performPhysicalRoll(List<String> kinds) async {
+    _cancelPendingPhysicalRoll();
+    if (_scene == null || !_sameKinds(_activeDiceKinds, kinds)) {
+      final ok = await _loadDiceKinds(kinds);
+      if (!ok || !mounted) {
+        return List<int>.filled(kinds.length, 1);
+      }
+      // Give the native physics world a brief frame to realize new rigid bodies.
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      if (!mounted) return List<int>.filled(kinds.length, 1);
+    }
+    final completer = Completer<List<int>>();
+    _pendingPhysicalRoll = completer;
+    _rollButton();
+    return completer.future;
+  }
+
+  void _cancelPendingPhysicalRoll() {
+    final pending = _pendingPhysicalRoll;
+    _pendingPhysicalRoll = null;
+    if (pending != null && !pending.isCompleted) {
+      final count = _scene?.dice.length ?? 1;
+      pending.complete(List<int>.filled(count, 1));
+    }
+  }
+
+  Future<void> _rollExpression(String raw) async {
+    FocusScope.of(context).unfocus();
+    final expr = raw.trim();
+    if (_exprController.text != expr && expr.isNotEmpty) {
+      _exprController.text = expr;
+    }
+    setState(() {
+      _inputError = null;
+      _isRollingExpression = true;
+    });
+    try {
+      final record = await _engine.roll(expr);
+      if (!mounted) return;
+      dnLog(
+        'dart3d: mythic roll "${record.expression}" = ${record.total} '
+        '(${record.compactBreakdown}, 3d=${record.rolledIn3d})',
+      );
+      setState(() {
+        _lastRecord = record;
+        _history.insert(0, record);
+        if (_history.length > 30) _history.removeLast();
+        _isRollingExpression = false;
+        _status = '';
+      });
+    } on FormatException {
+      if (!mounted) return;
+      setState(() {
+        _inputError = 'Invalid notation — try 2d6+4, 4d6-L, 2d20-L, or 1d%';
+        _isRollingExpression = false;
+      });
+    } catch (e) {
+      dnLog('dart3d: mythic roll error — $e');
+      if (!mounted) return;
+      setState(() {
+        _inputError = 'Roll failed — try again';
+        _isRollingExpression = false;
+      });
+    }
+  }
+
+  Future<void> _openFreeTray() async {
+    FocusScope.of(context).unfocus();
+    _cancelPendingPhysicalRoll();
+    setState(() {
+      _inputError = null;
+      _lastRecord = null;
+      _isRollingExpression = false;
+    });
+    if (!_sameKinds(_activeDiceKinds, kDiceOrder)) {
+      await _loadDiceKinds(kDiceOrder);
+    }
+    if (mounted) _reset();
   }
 
   @override
   void dispose() {
+    _cancelPendingPhysicalRoll();
+    _exprController.dispose();
     _ticker.dispose();
     _settleTimer?.cancel();
     _events?.cancel();
@@ -828,6 +956,16 @@ class _DiceTableScreenState extends State<DiceTableScreen>
     );
     final (breakdown, total) = _summary();
     dnLog('dart3d: dice readout $breakdown = $total');
+    final pending = _pendingPhysicalRoll;
+    if (pending != null && !pending.isCompleted) {
+      _pendingPhysicalRoll = null;
+      pending.complete([
+        for (final die in scene.dice) _values[die.node] ?? 1,
+      ]);
+    } else {
+      // Manual drag/fling/sweep throw on the tray: show live physical total.
+      _lastRecord = null;
+    }
     setState(() {
       _total = total;
       _breakdown = breakdown;
@@ -984,6 +1122,7 @@ class _DiceTableScreenState extends State<DiceTableScreen>
     if (key == _fitKey) return;
     _fitKey = key;
     _view = size;
+    _lastInsets = insets;
     final ppu = trayPxPerUnit(size.shortestSide);
     final rim = kRimReach * ppu;
     _layout = TrayLayout.fit(
@@ -1079,61 +1218,174 @@ class _DiceTableScreenState extends State<DiceTableScreen>
     _wake();
   }
 
-  // MARK: - Build
+  // MARK: - History sheet & build
+
+  void _showHistorySheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF11161C),
+      builder: (sheetContext) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Text(
+                    'Roll History',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFEFF2F5),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (_history.isNotEmpty)
+                    Button(
+                      onPressed: () {
+                        setState(() => _history.clear());
+                        Navigator.pop(sheetContext);
+                      },
+                      color: const Color(0x00000000),
+                      foregroundColor: const Color(0xFF8B949E),
+                      fontSize: 13,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      child: const Text('Clear'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (_history.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: Text(
+                    'No expression rolls yet. Enter dice notation or tap a preset.',
+                    style: TextStyle(fontSize: 14, color: Color(0xFF8B949E)),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 360),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final entry in _history)
+                          GestureDetector(
+                            onTap: () {
+                              Navigator.pop(sheetContext);
+                              unawaited(_rollExpression(entry.expression));
+                            },
+                            child: Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF1A222B),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          entry.expression,
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFFEFF2F5),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          entry.compactBreakdown,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: Color(0xFF8B949E),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Text(
+                                    '${entry.total}',
+                                    style: const TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFFA1EA5A),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final padding = MediaQuery.of(context).padding;
     final screen = MediaQuery.of(context).size;
     final landscape = screen.width >= screen.height;
-    // DartNative quirk (A142, landscape): the side cutout inset arrives
-    // in `padding.top` — the Back pill takes the larger, and so do the
-    // tray's side walls (both sides, so the tray stays centred).
     final side = landscape
         ? max(max(padding.left, padding.right), padding.top)
         : max(padding.left, padding.right);
-    // The chrome the walls keep dice out from under: the Back/Reset row
-    // at the top; in portrait the readout line and Roll pill along the
-    // bottom, in landscape the Roll pill at the right edge (mid-height)
-    // and just the readout line at the bottom — a phone on its side has
-    // little height to spare. 10 px of air keeps dice off the rounded
-    // display corners.
+    final topSafe = landscape && Platform.isAndroid ? 10.0 : padding.top + 8.0;
+    final bottomBase = Platform.isAndroid ? 8.0 : padding.bottom + 10.0;
+    final topChromeH = _inputError != null ? 132.0 : 110.0;
+    const bottomChromeH = 76.0;
+    const landscapePanelW = 288.0;
+
     final trayInsets = landscape
         ? EdgeInsets.fromLTRB(
+            side + landscapePanelW + 20,
+            topSafe + 6,
             side + 10,
-            padding.top + 8 + _pillHeight + 12,
-            side + 16 + _rollWidth + 12,
-            padding.bottom + 8 + 18 + 8,
+            bottomBase + 6,
           )
         : EdgeInsets.fromLTRB(
             side + 10,
-            padding.top + 8 + _pillHeight + 12,
+            topSafe + topChromeH + 10,
             side + 10,
-            padding.bottom + 20 + _rollHeight + 8 + 20 + 14,
+            bottomBase + bottomChromeH + 10,
           );
-    final line = _status.isNotEmpty ? _status : _breakdown;
     final tail = _aimTail, tip = _aimTip;
-    return Scaffold(
-      brightness: Brightness.dark,
-      body: Stack(
+
+    return Container(
+      color: const Color(0xFF090E12),
+      child: Stack(
         children: [
           Positioned.fill(
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final size = Size(constraints.maxWidth, constraints.maxHeight);
-                // Mid-rotation the view can report the new width with the
-                // old height; fit only once it matches the screen's shape.
                 if ((size.width >= size.height) == landscape) {
                   _fit(size, trayInsets);
                 }
-                // Touch on the scene view itself (the chrome above keeps
-                // its own taps). DartNative's iOS scale recognizer claims
-                // one-finger drags (showcase_scene.dart, #27), so a
-                // one-finger scale stream feeds the same moves.
                 return GestureDetector(
                   onTapDown: (d) => _down(d.localPosition),
-                  // A press held still (the pick-up) ends in a tap-up;
-                  // a drag in a pan end, with the release velocity.
                   onTapUp: (_) => _up(),
                   onPanStart: (d) => _move(d.localPosition),
                   onPanUpdate: (d) {
@@ -1166,83 +1418,378 @@ class _DiceTableScreenState extends State<DiceTableScreen>
                 ),
               ),
             ),
-          backChevron(context, widget.onBack),
-          if (_total != null)
+          if (landscape)
+            // Landscape: sleek left-side panel so the 3D tray gets full height on the right.
             Positioned(
-              left: 0,
-              right: 0,
-              top: padding.top + 6,
-              child: Center(
-                child: Text(
-                  '$_total',
-                  style: const TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xF2FFFFFF),
-                  ),
+              left: side + 10,
+              top: topSafe,
+              bottom: bottomBase,
+              width: landscapePanelW,
+              child: Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xD90D1217),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: const Color(0x24FFFFFF)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildInputRow(),
+                    if (_inputError != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        _inputError!,
+                        maxLines: 2,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFFFF7B72),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    _buildPresetStrip(wrap: true),
+                    const Spacer(),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF141B23),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(child: _buildResultSummary()),
+                          const SizedBox(width: 6),
+                          _iconAction(
+                            CupertinoIcons.clock,
+                            _showHistorySheet,
+                          ),
+                          const SizedBox(width: 4),
+                          _iconAction(
+                            CupertinoIcons.arrow_counterclockwise,
+                            _reset,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else ...[
+            // Portrait: top expression bar + preset chips, bottom result bar.
+            Positioned(
+              left: 12 + side,
+              right: 12 + side,
+              top: topSafe,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xD90D1217),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: const Color(0x24FFFFFF)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildInputRow(),
+                    if (_inputError != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        _inputError!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFFFF7B72),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    _buildPresetStrip(),
+                  ],
                 ),
               ),
             ),
-          Positioned(
-            top: padding.top + 8,
-            right: 16 + side,
-            child: Button(
-              onPressed: _reset,
-              title: 'Reset',
-              shape: const StadiumBorder(),
-              color: const Color(0x66101014),
-              foregroundColor: const Color(0xEEFFFFFF),
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-            ),
-          ),
-          if (line.isNotEmpty)
             Positioned(
-              left: 16 + side,
-              right: 16 + side,
-              bottom: landscape
-                  ? padding.bottom + 8
-                  : padding.bottom + 20 + _rollHeight + 8,
-              child: Center(
-                child: Text(
-                  line,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: Color(0xB3FFFFFF),
-                  ),
-                ),
-              ),
-            ),
-          Positioned(
-            left: landscape ? null : 0,
-            right: landscape ? 16 + side : 0,
-            top: landscape ? 0 : null,
-            bottom: landscape ? 0 : padding.bottom + 20,
-            child: Center(
-              child: Button(
-                onPressed: _rollButton,
-                shape: const StadiumBorder(),
-                color: const Color(0xE6FFFFFF),
-                foregroundColor: const Color(0xFF101014),
+              left: 12 + side,
+              right: 12 + side,
+              bottom: bottomBase,
+              child: Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 44,
-                  vertical: 14,
+                  horizontal: 14,
+                  vertical: 10,
                 ),
-                child: Text(
-                  'Roll',
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                  ),
+                decoration: BoxDecoration(
+                  color: const Color(0xD90D1217),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: const Color(0x24FFFFFF)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(child: _buildResultSummary()),
+                    const SizedBox(width: 8),
+                    _iconAction(
+                      CupertinoIcons.clock,
+                      _showHistorySheet,
+                    ),
+                    const SizedBox(width: 6),
+                    _iconAction(
+                      CupertinoIcons.arrow_counterclockwise,
+                      _reset,
+                    ),
+                  ],
                 ),
               ),
             ),
-          ),
+          ],
         ],
       ),
     );
   }
+
+  Widget _buildInputRow() => Row(
+    children: [
+      Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFF171E26),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: TextField(
+            controller: _exprController,
+            autocorrect: false,
+            style: const TextStyle(
+              color: Color(0xFFEFF2F5),
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
+            decoration: const InputDecoration(
+              hintText: '2d6+4, 4d6-L, 1d%…',
+              hintStyle: TextStyle(color: Color(0xFF6E7681)),
+              border: InputBorder.none,
+              contentPadding: EdgeInsets.symmetric(vertical: 9),
+            ),
+            onSubmitted: _rollExpression,
+          ),
+        ),
+      ),
+      const SizedBox(width: 8),
+      Button(
+        onPressed: _isRollingExpression
+            ? null
+            : () => _rollExpression(_exprController.text),
+        shape: const StadiumBorder(),
+        color: const Color(0xFFA1EA5A),
+        foregroundColor: const Color(0xFF121F05),
+        height: 38,
+        fontSize: 14,
+        fontWeight: FontWeight.w700,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Text(_isRollingExpression ? 'Rolling…' : 'Roll'),
+      ),
+    ],
+  );
+
+  Widget _buildPresetStrip({bool wrap = false}) {
+    final chips = <Widget>[
+      for (final preset in kMythicDicePresets)
+        GestureDetector(
+          onTap: _isRollingExpression
+              ? null
+              : () => _rollExpression(preset.expression),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: _lastRecord?.expression == preset.expression
+                  ? const Color(0x33A1EA5A)
+                  : const Color(0x1FFFFFFF),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              preset.label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: _lastRecord?.expression == preset.expression
+                    ? const Color(0xFFA1EA5A)
+                    : const Color(0xDDEFF2F5),
+              ),
+            ),
+          ),
+        ),
+      GestureDetector(
+        onTap: _openFreeTray,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0x1803C3F0),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Text(
+            '7-Die Tray',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF58D4F8),
+            ),
+          ),
+        ),
+      ),
+    ];
+    if (wrap) {
+      return Wrap(spacing: 6, runSpacing: 6, children: chips);
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (var i = 0; i < chips.length; i++)
+            Padding(
+              padding: EdgeInsets.only(right: i + 1 < chips.length ? 6 : 0),
+              child: chips[i],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildResultSummary() {
+    final record = _lastRecord;
+    if (record != null) {
+      final groups = record.summary.groups;
+      return Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0x22A1EA5A),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              '${record.total}',
+              style: const TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.w800,
+                color: Color(0xFFA1EA5A),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  groups != null && groups.isNotEmpty
+                      ? record.compactBreakdown
+                      : record.expression,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFEFF2F5),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final chip in record.chips)
+                        Container(
+                          margin: const EdgeInsets.only(right: 5),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: chip.discarded
+                                ? const Color(0x14FFFFFF)
+                                : chip.critSuccess || chip.exploded
+                                ? const Color(0x33A1EA5A)
+                                : chip.critFailure
+                                ? const Color(0x33FF6B6B)
+                                : const Color(0x22FFFFFF),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            chip.isModifier
+                                ? chip.valueText
+                                : '${chip.valueText} ${chip.dieLabel}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: chip.discarded
+                                  ? const Color(0x66FFFFFF)
+                                  : chip.critSuccess || chip.exploded
+                                  ? const Color(0xFFA1EA5A)
+                                  : chip.critFailure
+                                  ? const Color(0xFFFF7B72)
+                                  : const Color(0xDDEFF2F5),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (_total != null) {
+      return Row(
+        children: [
+          Text(
+            '$_total',
+            style: const TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFFEFF2F5),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _breakdown,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12,
+                color: Color(0xB3FFFFFF),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Text(
+      _isRollingExpression ? 'Rolling 3D dice…' : _status,
+      maxLines: 2,
+      style: const TextStyle(
+        fontSize: 13,
+        color: Color(0xB3FFFFFF),
+      ),
+    );
+  }
+
+  Widget _iconAction(IconData icon, VoidCallback onPressed) => Button(
+    onPressed: onPressed,
+    shape: const CircleBorder(),
+    color: const Color(0x22FFFFFF),
+    foregroundColor: const Color(0xEEFFFFFF),
+    padding: const EdgeInsets.all(10),
+    child: Icon(icon, size: 18),
+  );
 }
 
 /// The aim arrow: a tapered shaft from where the drag began to the

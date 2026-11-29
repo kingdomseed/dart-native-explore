@@ -7,13 +7,13 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:dart3d/dart3d.dart';
 import 'package:dartnative/dartnative.dart';
 import 'package:vector_math/vector_math.dart';
 
-import 'back_chevron.dart';
 import 'showcase_loader.dart';
 
 /// Boot override for the U1 camera-controller pose (`orbit1..3`,
@@ -50,19 +50,15 @@ const List<String> _kU1PoseSequence = <String>[
   'follow3',
 ];
 
-/// The showcase screen: a scene cycler over [showcaseItems], an
-/// animation cycler when the scene has clips, and an orbit/fly/follow
-/// camera rig with tap-to-pick (`ScenePointer`).
+/// The 3D Graphics Explorer tab: a categorized scene browser over
+/// [showcaseItems], animation clip cycler, live quality & stats inspector,
+/// and interactive orbit/fly/follow camera rig with tap-to-pick.
 class ShowcaseScreen extends StatefulWidget {
   const ShowcaseScreen({
     super.key,
-    required this.onBack,
     this.initialLabel,
     this.quality,
   });
-
-  /// Returns to the hero — the top-left back chevron.
-  final VoidCallback onBack;
 
   /// Boots a specific item — the `DART3D_MODEL` lane.
   final String? initialLabel;
@@ -131,6 +127,22 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
   double _lastViewH = 600;
   bool _loadedOnce = false;
   String _status = 'loading…';
+  late SceneQuality? _quality = widget.quality;
+  bool _showStats = switch (const String.fromEnvironment('DART3D_STATS')) {
+    '1' || 'true' => true,
+    _ => false,
+  };
+
+  void _selectScene(int next) {
+    if (next < 0 || next >= _items.length || next == _index) return;
+    setState(() => _index = next);
+    _load(_items[_index]);
+  }
+
+  void _resetCamera() {
+    if (_scene == null) return;
+    _load(_items[_index]);
+  }
 
   int _initialIndex() {
     final label = widget.initialLabel;
@@ -1055,14 +1067,316 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
     _scalePointers = 0;
   }
 
+  void _showScenePickerSheet() {
+    final grouped = <String, List<(int, ShowcaseItem)>>{};
+    for (var i = 0; i < _items.length; i++) {
+      final it = _items[i];
+      grouped.putIfAbsent(it.category, () => []).add((i, it));
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF11161C),
+      builder: (sheetContext) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '3D Scenes',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFFEFF2F5),
+                ),
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 420),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final entry in grouped.entries) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8, bottom: 6),
+                          child: Text(
+                            entry.key.toUpperCase(),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.0,
+                              color: Color(0xFF8B949E),
+                            ),
+                          ),
+                        ),
+                        for (final (idx, item) in entry.value)
+                          GestureDetector(
+                            onTap: () {
+                              Navigator.pop(sheetContext);
+                              _selectScene(idx);
+                            },
+                            child: Container(
+                              margin: const EdgeInsets.only(bottom: 6),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: idx == _index
+                                    ? const Color(0x28A1EA5A)
+                                    : const Color(0xFF1A222B),
+                                borderRadius: BorderRadius.circular(12),
+                                border: idx == _index
+                                    ? Border.all(
+                                        color: const Color(0x88A1EA5A),
+                                      )
+                                    : null,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          item.displayTitle,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                            color: idx == _index
+                                                ? const Color(0xFFA1EA5A)
+                                                : const Color(0xFFEFF2F5),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          item.note,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: Color(0xFF8B949E),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (idx == _index) ...[
+                                    const SizedBox(width: 8),
+                                    const Icon(
+                                      CupertinoIcons.checkmark,
+                                      size: 16,
+                                      color: Color(0xFFA1EA5A),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showOptionsSheet() {
+    final item = _items[_index];
+    final isU1 = item.assetKey == kBuiltinU1Key;
+    final isW17 = item.assetKey == kBuiltinW17SkyKey;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFF11161C),
+      builder: (sheetContext) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Renderer Options',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFFEFF2F5),
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'QUALITY TIER',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.0,
+                  color: Color(0xFF8B949E),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  for (final tier in <(String, SceneQuality?)>[
+                    ('Auto', null),
+                    ('Low', SceneQuality.low),
+                    ('Med', SceneQuality.medium),
+                    ('High', SceneQuality.high),
+                  ])
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: GestureDetector(
+                          onTap: () {
+                            setState(() => _quality = tier.$2);
+                            Navigator.pop(sheetContext);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                            decoration: BoxDecoration(
+                              color: _quality == tier.$2
+                                  ? const Color(0x33A1EA5A)
+                                  : const Color(0xFF1A222B),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Center(
+                              child: Text(
+                                tier.$1,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: _quality == tier.$2
+                                      ? const Color(0xFFA1EA5A)
+                                      : const Color(0xFFEFF2F5),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Performance Stats HUD',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: Color(0xFFEFF2F5),
+                      ),
+                    ),
+                  ),
+                  Button(
+                    onPressed: () {
+                      setState(() => _showStats = !_showStats);
+                      Navigator.pop(sheetContext);
+                    },
+                    shape: const StadiumBorder(),
+                    color: _showStats
+                        ? const Color(0xFFA1EA5A)
+                        : const Color(0xFF26303B),
+                    foregroundColor: _showStats
+                        ? const Color(0xFF121F05)
+                        : const Color(0xFFEFF2F5),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    child: Text(_showStats ? 'On' : 'Off'),
+                  ),
+                ],
+              ),
+              if (isU1 || isW17 || _anims.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    if (isU1)
+                      Expanded(
+                        child: Button(
+                          onPressed: () {
+                            Navigator.pop(sheetContext);
+                            _cycleU1Pose();
+                          },
+                          shape: const StadiumBorder(),
+                          color: const Color(0xFF1A222B),
+                          foregroundColor: const Color(0xFFEFF2F5),
+                          fontSize: 13,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Text(
+                            'Next Camera (${_kU1PoseSequence[_u1PoseIndex]})',
+                          ),
+                        ),
+                      ),
+                    if (isW17)
+                      Expanded(
+                        child: Button(
+                          onPressed: () {
+                            Navigator.pop(sheetContext);
+                            _cycleW17Mode();
+                          },
+                          shape: const StadiumBorder(),
+                          color: const Color(0xFF1A222B),
+                          foregroundColor: const Color(0xFFEFF2F5),
+                          fontSize: 13,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Text(
+                            'Next Sky (${_kW17ModeSequence[_w17ModeIndex]})',
+                          ),
+                        ),
+                      ),
+                    if (_anims.isNotEmpty)
+                      Expanded(
+                        child: Button(
+                          onPressed: () {
+                            Navigator.pop(sheetContext);
+                            _cycleAnim();
+                          },
+                          shape: const StadiumBorder(),
+                          color: const Color(0xFF1A222B),
+                          foregroundColor: const Color(0xFFEFF2F5),
+                          fontSize: 13,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Text('Next Clip (${_anims[_animIndex].name})'),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = _items[_index];
     final isU1 = item.assetKey == kBuiltinU1Key;
     final isW17 = item.assetKey == kBuiltinW17SkyKey;
-    return Scaffold(
-      brightness: Brightness.dark,
-      body: Stack(
+    final padding = MediaQuery.of(context).padding;
+    final size = MediaQuery.of(context).size;
+    final landscape = size.width >= size.height;
+    final topSafe = landscape && Platform.isAndroid ? 10.0 : padding.top + 8.0;
+    final bottomBase = Platform.isAndroid ? 8.0 : padding.bottom + 10.0;
+
+    return Container(
+      color: const Color(0xFF090E12),
+      child: Stack(
         children: [
           Positioned.fill(
             child: LayoutBuilder(
@@ -1115,38 +1429,108 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
                   },
                   child: SceneView(
                     controller: _controller,
-                    quality: widget.quality,
-                    showsStatistics: switch (
-                        const String.fromEnvironment('DART3D_STATS')) {
-                      '1' || 'true' => true,
-                      _ => false,
-                    },
+                    quality: _quality,
+                    showsStatistics: _showStats,
                   ),
                 );
               },
             ),
           ),
-          backChevron(context, widget.onBack),
+          // Top compact Explorer bar: Scene Picker + Reset Camera + Options.
           Positioned(
-            left: 16,
-            right: 16,
-            bottom: 40,
+            left: 14,
+            right: 14,
+            top: topSafe,
+            child: Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    onTap: _showScenePickerSheet,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xD90D1217),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: const Color(0x24FFFFFF)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.displayTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFFEFF2F5),
+                                  ),
+                                ),
+                                Text(
+                                  '${item.category} · ${_index + 1}/${_items.length}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xFF8B949E),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          const Icon(
+                            CupertinoIcons.chevron_down,
+                            size: 16,
+                            color: Color(0xFFA1EA5A),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _topCircleButton(
+                  CupertinoIcons.arrow_counterclockwise,
+                  _resetCamera,
+                ),
+                const SizedBox(width: 6),
+                _topCircleButton(
+                  CupertinoIcons.slider_horizontal_3,
+                  _showOptionsSheet,
+                ),
+              ],
+            ),
+          ),
+          // Bottom floating dock: prev/next + contextual controls.
+          Positioned(
+            left: 14,
+            right: 14,
+            bottom: bottomBase,
             child: Row(
               children: [
                 _dockButton(
                   CupertinoIcons.chevron_left,
                   () => _stepScene(-1),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
+                      horizontal: 14,
                       vertical: 10,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0xCC101014),
-                      borderRadius: BorderRadius.circular(24),
+                      color: const Color(0xD90D1217),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: const Color(0x24FFFFFF)),
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -1155,29 +1539,17 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
                           _status.startsWith('loading') ||
                                   _status.contains('failed')
                               ? _status
-                              : item.label,
+                              : item.note,
                           textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xEEFFFFFF),
+                            fontSize: 12,
+                            color: Color(0xCCEFF2F5),
                           ),
                         ),
-                        if (!_status.startsWith('loading') &&
-                            !_status.contains('failed')) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            _scene == null ? item.note : _scene!.summary,
-                            textAlign: TextAlign.center,
-                            maxLines: 2,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Color(0x99FFFFFF),
-                            ),
-                          ),
-                        ],
                         if (isU1) ...[
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           GestureDetector(
                             onTap: _cycleU1Pose,
                             child: Container(
@@ -1186,23 +1558,25 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
                                 vertical: 5,
                               ),
                               decoration: BoxDecoration(
-                                color: const Color(0x2EFFFFFF),
+                                color: const Color(0x26A1EA5A),
                                 borderRadius: BorderRadius.circular(14),
                               ),
                               child: Text(
-                                'Cam: ${_kU1PoseSequence[_u1PoseIndex]} · $_u1PickedLabel',
+                                'Camera: ${_kU1PoseSequence[_u1PoseIndex]} · $_u1PickedLabel',
                                 textAlign: TextAlign.center,
                                 maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
                                   fontSize: 12,
-                                  color: Color(0xEEFFFFFF),
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFFA1EA5A),
                                 ),
                               ),
                             ),
                           ),
                         ],
                         if (isW17) ...[
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           GestureDetector(
                             onTap: _cycleW17Mode,
                             child: Container(
@@ -1211,23 +1585,24 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
                                 vertical: 5,
                               ),
                               decoration: BoxDecoration(
-                                color: const Color(0x2EFFFFFF),
+                                color: const Color(0x26A1EA5A),
                                 borderRadius: BorderRadius.circular(14),
                               ),
                               child: Text(
-                                'W17 Sky: ${_kW17ModeSequence[_w17ModeIndex]}',
+                                'Sky Preset: ${_kW17ModeSequence[_w17ModeIndex]}',
                                 textAlign: TextAlign.center,
                                 maxLines: 1,
                                 style: const TextStyle(
                                   fontSize: 12,
-                                  color: Color(0xEEFFFFFF),
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFFA1EA5A),
                                 ),
                               ),
                             ),
                           ),
                         ],
                         if (_anims.isNotEmpty) ...[
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           GestureDetector(
                             onTap: _cycleAnim,
                             child: Container(
@@ -1236,7 +1611,7 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
                                 vertical: 5,
                               ),
                               decoration: BoxDecoration(
-                                color: const Color(0x2EFFFFFF),
+                                color: const Color(0x26FFFFFF),
                                 borderRadius: BorderRadius.circular(14),
                               ),
                               child: Row(
@@ -1245,15 +1620,16 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
                                   const Icon(
                                     CupertinoIcons.play_fill,
                                     size: 11,
-                                    color: Color(0xEEFFFFFF),
+                                    color: Color(0xFFA1EA5A),
                                   ),
                                   const SizedBox(width: 6),
                                   Text(
                                     '${_anims[_animIndex].name}'
                                     ' · ${_animIndex + 1}/${_anims.length}',
                                     style: const TextStyle(
-                                      fontSize: 13,
-                                      color: Color(0xEEFFFFFF),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFFEFF2F5),
                                     ),
                                   ),
                                 ],
@@ -1265,7 +1641,7 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 _dockButton(
                   CupertinoIcons.chevron_right,
                   () => _stepScene(1),
@@ -1278,16 +1654,26 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
     );
   }
 
-  /// The dock's prev/next circles — same translucent language as the
-  /// dice table's floating controls.
+  Widget _topCircleButton(IconData icon, VoidCallback onPressed) {
+    return Button(
+      onPressed: onPressed,
+      shape: const CircleBorder(),
+      color: const Color(0xD90D1217),
+      foregroundColor: const Color(0xFFEFF2F5),
+      padding: const EdgeInsets.all(11),
+      child: Icon(icon, size: 18),
+    );
+  }
+
+  /// The dock's prev/next circles.
   Widget _dockButton(IconData icon, VoidCallback onPressed) {
     return Button(
       onPressed: onPressed,
       shape: const CircleBorder(),
-      color: const Color(0x66101014),
+      color: const Color(0xD90D1217),
       foregroundColor: const Color(0xEEFFFFFF),
-      padding: const EdgeInsets.all(14),
-      child: Icon(icon, size: 20),
+      padding: const EdgeInsets.all(12),
+      child: Icon(icon, size: 19),
     );
   }
 }
