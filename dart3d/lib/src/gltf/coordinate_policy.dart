@@ -31,8 +31,10 @@ enum GltfCoordinatePolicy {
 }
 
 extension GltfCoordinateConversion on GltfCoordinatePolicy {
-  /// Whether vertex and document data are converted during import.
-  bool get bakesNative => this == GltfCoordinatePolicy.bakeNative;
+  /// glTF 2.0 and `.fscene` format 6 share the same right-handed coordinate
+  /// system (`+X` right, `+Y` up, `+Z` front, `-Z` forward), so no coordinate
+  /// reflection is needed during import.
+  bool get bakesNative => false;
 
   /// Whether packed source triangles use the opposite native winding.
   bool get sourceWindingFlipped => false;

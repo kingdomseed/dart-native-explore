@@ -210,9 +210,8 @@ ComponentSpec characterControllerComponent({
   );
 }
 
-/// A node's world-space pose read back from native, delivered in
-/// `.fscene` coordinates (left-handed, +Y up, +Z forward) — the inverse
-/// conversion is applied on the native side.
+/// A node's world-space pose read back from native in right-handed
+/// `.fscene` coordinates (+X right, +Y up, -Z forward).
 final class ScenePose {
   /// Creates a pose for [node].
   const ScenePose(this.node, this.position, this.rotation);

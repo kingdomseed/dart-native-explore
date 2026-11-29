@@ -327,7 +327,7 @@ class Dart3dView(context: Context) : FrameLayout(context) {
 
     /** `.fscene` format version of the last installed manifest —
      * surgical decodes read it for the same layout rules. */
-    internal var fsceneVersion = 5
+    internal var fsceneVersion = 6
 
     /**
      * Children whose `addNode` predated their parent's — childKey →
@@ -3118,8 +3118,8 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                 bi.activateBody(body.id)
                 // Axis is a pseudovector: mirrors like a quaternion axis.
                 bi.addAngularImpulse(body.id, Vec3(
-                    (-t[0] * t[3]).toFloat(),
-                    (-t[1] * t[3]).toFloat(),
+                    (t[0] * t[3]).toFloat(),
+                    (t[1] * t[3]).toFloat(),
                     (t[2] * t[3]).toFloat()))
             }
             "setVelocity" -> {
@@ -3141,8 +3141,8 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                 vec(json.optJSONArray("angularVelocity"))?.let { a ->
                     if (a.size == 4) {
                         bi.setAngularVelocity(body.id, Vec3(
-                            (-a[0] * a[3]).toFloat(),
-                            (-a[1] * a[3]).toFloat(),
+                            (a[0] * a[3]).toFloat(),
+                            (a[1] * a[3]).toFloat(),
                             (a[2] * a[3]).toFloat()))
                     }
                 }
@@ -4144,9 +4144,9 @@ class Dart3dView(context: Context) : FrameLayout(context) {
             .append("\"b\":").append(nodeRefJson(ev.nodeKeyB))
             .append(",\"cb\":0")
         ev.point?.let { p ->
-            sb.append(",\"points\":[{\"p\":[${p[0]},${p[1]},${-p[2]}],")
+            sb.append(",\"points\":[{\"p\":[${p[0]},${p[1]},${p[2]}],")
             ev.normal?.let { n ->
-                sb.append("\"n\":[${n[0]},${n[1]},${-n[2]}],")
+                sb.append("\"n\":[${n[0]},${n[1]},${n[2]}],")
             }
             sb.append("\"imp\":0,\"sep\":${ev.separation}}]")
         }
@@ -4186,9 +4186,9 @@ class Dart3dView(context: Context) : FrameLayout(context) {
             parts.append("{\"node\":${nodeRefJson(h.nodeKey)},\"collider\":0")
             // RH engine → LH wire: negate z on points and normals.
             h.point?.let { p ->
-                parts.append(",\"p\":[${p[0]},${p[1]},${-p[2]}]") }
+                parts.append(",\"p\":[${p[0]},${p[1]},${p[2]}]") }
             h.normal?.let { n ->
-                parts.append(",\"n\":[${n[0]},${n[1]},${-n[2]}]") }
+                parts.append(",\"n\":[${n[0]},${n[1]},${n[2]}]") }
             parts.append(",\"d\":${h.distance}}")
         }
         fireEvent(D3Event.QUERY_REPLY,
@@ -4235,8 +4235,8 @@ class Dart3dView(context: Context) : FrameLayout(context) {
             // RH engine → LH wire: p.z negates; r → (−x,−y,z,w).
             parts.append(
                 "{\"node\":${nodeRefJson(key)}," +
-                    "\"p\":[${p[0]},${p[1]},${-p[2]}]," +
-                    "\"r\":[${-r[0]},${-r[1]},${r[2]},${r[3]}]}")
+                    "\"p\":[${p[0]},${p[1]},${p[2]}]," +
+                    "\"r\":[${r[0]},${r[1]},${r[2]},${r[3]}]}")
         }
         fireEvent(D3Event.QUERY_REPLY,
             "{\"q\":$q,\"type\":\"pose\",\"poses\":[$parts]}")
@@ -4406,9 +4406,9 @@ class Dart3dView(context: Context) : FrameLayout(context) {
         applyLocalTransform(rec)
         fireEvent(D3Event.QUERY_REPLY,
             "{\"q\":$q,\"type\":\"moveCharacter\"," +
-                "\"translation\":[${res.translation[0]},${res.translation[1]},${-res.translation[2]}]," +
-                "\"p\":[${res.position[0]},${res.position[1]},${-res.position[2]}]," +
-                "\"localPos\":[${rec.localPos[0]},${rec.localPos[1]},${-rec.localPos[2]}]," +
+                "\"translation\":[${res.translation[0]},${res.translation[1]},${res.translation[2]}]," +
+                "\"p\":[${res.position[0]},${res.position[1]},${res.position[2]}]," +
+                "\"localPos\":[${rec.localPos[0]},${rec.localPos[1]},${rec.localPos[2]}]," +
                 "\"grounded\":${res.grounded}," +
                 "\"slidingDownSlope\":${res.slidingDownSlope}}")
     }
@@ -4561,16 +4561,14 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                 }
                 if (type == "revolute") {
                     if (json.has("lower") || json.has("upper")) {
-                        // jolt limits = [−upper, −lower]; an absent
-                        // side takes the full ±π range that way.
-                        lower = (-json.optDouble("upper", Math.PI))
+                        lower = json.optDouble("lower", -Math.PI)
                             .toFloat().coerceIn(-PI_F, 0f)
-                        upper = (-json.optDouble("lower", -Math.PI))
+                        upper = json.optDouble("upper", Math.PI)
                             .toFloat().coerceIn(0f, PI_F)
                     }
                     if (json.has("motorVelocity")) {
                         motorVelocity =
-                            (-json.optDouble("motorVelocity")).toFloat()
+                            json.optDouble("motorVelocity").toFloat()
                     }
                 } else {
                     if (json.has("lower")) {
@@ -4637,7 +4635,6 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                     "generic axis motion '$motion' unknown; treating as free")
                 motion = "free"
             }
-            val mirror = i == 2 || i == 3 || i == 4
             var lo = 0.0
             var hi = 0.0
             if (motion == "limited") {
@@ -4649,14 +4646,12 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                 } else {
                     lo = a.optDouble("lower")
                     hi = a.optDouble("upper")
-                    if (mirror) { val t = -hi; hi = -lo; lo = t }
                     if (lo > hi) { val t = lo; lo = hi; hi = t }
                 }
             }
             val motor = a?.optJSONObject("motor")?.let { m ->
-                var tp = m.optDouble("targetPosition")
-                var tv = m.optDouble("targetVelocity")
-                if (mirror) { tp = -tp; tv = -tv }
+                val tp = m.optDouble("targetPosition")
+                val tv = m.optDouble("targetVelocity")
                 JointMotorDesc(
                     targetPosition = tp.toFloat(),
                     targetVelocity = tv.toFloat(),
@@ -5646,8 +5641,8 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                 // RH world → LH .fscene: p.z negates; r → (−x,−y,z,w).
                 parts.append(
                     "{\"s\":$s,\"i\":$i," +
-                        "\"p\":[${p.xx()},${p.yy()},${-p.zz()}]," +
-                        "\"r\":[${-q.x},${-q.y},${q.z},${q.w}]}")
+                        "\"p\":[${p.xx()},${p.yy()},${p.zz()}]," +
+                        "\"r\":[${q.x},${q.y},${q.z},${q.w}]}")
             }
             fireEvent(D3Event.SETTLED, "{\"nodes\":[$parts]}")
         }

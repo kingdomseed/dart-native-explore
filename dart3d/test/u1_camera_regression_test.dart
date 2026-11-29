@@ -11,7 +11,7 @@ import 'package:vector_math/vector_math.dart';
 void main() {
   group('camera regressions', () {
     test('toNodeTransform and applyToScene preserve composed forward', () {
-      final eye = Vector3(0, 2, -6);
+      final eye = Vector3(0, 2, 6);
       final target = Vector3.zero();
       final doc = SceneDocument();
       final cameraId = doc.newId();
@@ -28,11 +28,15 @@ void main() {
         nodeTransform.rotation!,
         Vector3.all(1),
       );
-      final expectedForward = Vector3(0, -1 / math.sqrt(10), 3 / math.sqrt(10));
+      final expectedForward = Vector3(
+        0,
+        -1 / math.sqrt(10),
+        -3 / math.sqrt(10),
+      );
       final localForward = Vector3(
-        local.entry(0, 2),
-        local.entry(1, 2),
-        local.entry(2, 2),
+        -local.entry(0, 2),
+        -local.entry(1, 2),
+        -local.entry(2, 2),
       );
       expect(localForward.x, closeTo(expectedForward.x, 1e-5));
       expect(localForward.y, closeTo(expectedForward.y, 1e-5));
@@ -42,9 +46,9 @@ void main() {
       expect(cameraController.applyToScene(scene), isTrue);
       final world = computeWorldTransforms(doc)[cameraId]!;
       final worldForward = Vector3(
-        world.entry(0, 2),
-        world.entry(1, 2),
-        world.entry(2, 2),
+        -world.entry(0, 2),
+        -world.entry(1, 2),
+        -world.entry(2, 2),
       );
       expect(worldForward.x, closeTo(expectedForward.x, 1e-5));
       expect(worldForward.y, closeTo(expectedForward.y, 1e-5));
@@ -349,7 +353,7 @@ SceneCamera _cameraFromProperties(Map<String, PropertyValue> properties) {
   doc.addNode(
     NodeSpec(
       id: cameraId,
-      transform: lookAtTransform(Vector3(0, 0, -5), Vector3.zero()),
+      transform: lookAtTransform(Vector3(0, 0, 5), Vector3.zero()),
       components: [ComponentSpec('camera', properties: properties)],
     ),
   );

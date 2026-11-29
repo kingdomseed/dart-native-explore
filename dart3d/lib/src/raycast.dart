@@ -107,12 +107,14 @@ final class _PayloadBvhCacheKey {
     required this.indexPayload,
     required this.indexFormat,
     required this.topology,
+    required this.legacyLeftHanded,
   });
 
   final String layout;
   final PayloadSpec? indexPayload;
   final String? indexFormat;
   final String topology;
+  final bool legacyLeftHanded;
 
   @override
   bool operator ==(Object other) =>
@@ -120,7 +122,8 @@ final class _PayloadBvhCacheKey {
       layout == other.layout &&
       identical(indexPayload, other.indexPayload) &&
       indexFormat == other.indexFormat &&
-      topology == other.topology;
+      topology == other.topology &&
+      legacyLeftHanded == other.legacyLeftHanded;
 
   @override
   int get hashCode => Object.hash(
@@ -128,6 +131,7 @@ final class _PayloadBvhCacheKey {
     identityHashCode(indexPayload),
     indexFormat,
     topology,
+    legacyLeftHanded,
   );
 }
 
@@ -576,10 +580,10 @@ Matrix4 _billboardLocalTransform({
     final toCamera = cameraPosition - center;
     if (toCamera.length2 > 1e-12) {
       toCamera.normalize();
-      final facingRight = toCamera.cross(cameraUp);
+      final facingRight = cameraUp.cross(toCamera);
       if (facingRight.length2 > 1e-12) {
         right = facingRight..normalize();
-        up = -(toCamera.cross(right));
+        up = toCamera.cross(right);
       }
     }
   } else if (facing == 'axisY') {
@@ -587,14 +591,12 @@ Matrix4 _billboardLocalTransform({
     toCamera.y = 0;
     if (toCamera.length2 > 1e-12) {
       toCamera.normalize();
-      right = toCamera.cross(Vector3(0, 1, 0))..normalize();
+      right = Vector3(0, 1, 0).cross(toCamera)..normalize();
       up = Vector3(0, 1, 0);
     }
   }
 
-  // Native renderers reflect document Z. Negating right × up preserves the
-  // canonical billboard mesh's +Z normal toward the camera in document space.
-  final normal = -right.cross(up)
+  final normal = right.cross(up)
     ..normalize();
   return Matrix4.identity()
     ..setColumn(0, Vector4(right.x, right.y, right.z, 0))
@@ -656,6 +658,7 @@ TriangleMeshBvh? _resolveGeometryBvh(
       idxBytes: idxBytes,
       idxFormat: idxPayload?.format,
       topology: res.topology,
+      mirrorZ: res.legacyLeftHanded,
     );
   }
 
@@ -666,6 +669,7 @@ TriangleMeshBvh? _resolveGeometryBvh(
     indexPayload: idxPayload,
     indexFormat: idxPayload?.format,
     topology: res.topology,
+    legacyLeftHanded: res.legacyLeftHanded,
   );
   final cached = cacheMap[cacheKey];
   if (cached != null &&
@@ -680,6 +684,7 @@ TriangleMeshBvh? _resolveGeometryBvh(
     idxBytes: idxBytes,
     idxFormat: idxPayload?.format,
     topology: res.topology,
+    mirrorZ: res.legacyLeftHanded,
   );
   if (decoded == null) return null;
   cacheMap[cacheKey] = _CachedPayloadBvh(
@@ -983,12 +988,13 @@ TriangleMeshBvh? _decodePayloadGeometry({
   required Uint8List? idxBytes,
   required String? idxFormat,
   required String topology,
+  bool mirrorZ = false,
 }) {
   if (topology == 'line' || topology == 'lineStrip' || topology == 'point') {
     return null;
   }
 
-  final decoded = _unpackVertexStreams(vtxBytes, layout);
+  final decoded = _unpackVertexStreams(vtxBytes, layout, mirrorZ: mirrorZ);
   if (decoded == null) return null;
 
   final triIndices = _unpackTriangleIndices(
@@ -996,6 +1002,7 @@ TriangleMeshBvh? _decodePayloadGeometry({
     idxBytes: idxBytes,
     idxFormat: idxFormat,
     topology: topology,
+    swapWinding: mirrorZ && layout != 'p3t4',
   );
   if (triIndices == null || triIndices.isEmpty) return null;
 
@@ -1017,8 +1024,14 @@ TriangleMeshBvh? _decodeAndDeformSkinnedGeometry({
   required Uint8List? idxBytes,
   required String? idxFormat,
   required String topology,
+  bool mirrorZ = false,
 }) {
-  final decoded = _unpackVertexStreams(vtxBytes, layout, readSkinning: true);
+  final decoded = _unpackVertexStreams(
+    vtxBytes,
+    layout,
+    readSkinning: true,
+    mirrorZ: mirrorZ,
+  );
   if (decoded == null) return null;
   final jointsStream = decoded.joints;
   final weightsStream = decoded.weights;
@@ -1029,6 +1042,7 @@ TriangleMeshBvh? _decodeAndDeformSkinnedGeometry({
       idxBytes: idxBytes,
       idxFormat: idxFormat,
       topology: topology,
+      mirrorZ: mirrorZ,
     );
   }
 
@@ -1037,6 +1051,7 @@ TriangleMeshBvh? _decodeAndDeformSkinnedGeometry({
     idxBytes: idxBytes,
     idxFormat: idxFormat,
     topology: topology,
+    swapWinding: mirrorZ && layout != 'p3t4',
   );
   if (triIndices == null || triIndices.isEmpty) return null;
 
@@ -1051,6 +1066,17 @@ TriangleMeshBvh? _decodeAndDeformSkinnedGeometry({
   final ibmBytes = doc.payloads[skin.inverseBindMatrices]?.bytes;
   if (ibmBytes != null && ibmBytes.lengthInBytes >= 64) {
     ibms = d3DecodeMatrices(ibmBytes);
+    if (skin.legacyLeftHanded) {
+      for (final m in ibms) {
+        final s = m.storage;
+        s[2] = -s[2];
+        s[6] = -s[6];
+        s[8] = -s[8];
+        s[9] = -s[9];
+        s[11] = -s[11];
+        s[14] = -s[14];
+      }
+    }
   }
 
   final jointCount = skin.joints.length;
@@ -1154,9 +1180,11 @@ _UnpackedStreams? _unpackVertexStreams(
   Uint8List bytes,
   String layout, {
   bool readSkinning = false,
+  bool mirrorZ = false,
 }) {
   final byteLen = bytes.lengthInBytes;
   final bd = ByteData.sublistView(bytes);
+  final zSign = mirrorZ ? -1.0 : 1.0;
 
   switch (layout) {
     case 'unskinned_uv1_tangent':
@@ -1191,10 +1219,10 @@ _UnpackedStreams? _unpackVertexStreams(
         final uvOff = v * 2;
         positions[pOff] = bd.getFloat32(base, Endian.little);
         positions[pOff + 1] = bd.getFloat32(base + 4, Endian.little);
-        positions[pOff + 2] = bd.getFloat32(base + 8, Endian.little);
+        positions[pOff + 2] = bd.getFloat32(base + 8, Endian.little) * zSign;
         normals[pOff] = bd.getFloat32(base + 12, Endian.little);
         normals[pOff + 1] = bd.getFloat32(base + 16, Endian.little);
-        normals[pOff + 2] = bd.getFloat32(base + 20, Endian.little);
+        normals[pOff + 2] = bd.getFloat32(base + 20, Endian.little) * zSign;
         uvs[uvOff] = bd.getFloat32(base + 24, Endian.little);
         uvs[uvOff + 1] = bd.getFloat32(base + 28, Endian.little);
 
@@ -1232,8 +1260,9 @@ _UnpackedStreams? _unpackVertexStreams(
       final nrmBase = vCount * 12;
       final uv0Base = vCount * 24;
       for (var i = 0; i < vCount * 3; i++) {
-        positions[i] = bd.getFloat32(posBase + i * 4, Endian.little);
-        normals[i] = bd.getFloat32(nrmBase + i * 4, Endian.little);
+        final s = (i % 3 == 2) ? zSign : 1.0;
+        positions[i] = bd.getFloat32(posBase + i * 4, Endian.little) * s;
+        normals[i] = bd.getFloat32(nrmBase + i * 4, Endian.little) * s;
       }
       for (var i = 0; i < vCount * 2; i++) {
         uvs[i] = bd.getFloat32(uv0Base + i * 4, Endian.little);
@@ -1257,7 +1286,7 @@ _UnpackedStreams? _unpackVertexStreams(
         final pOff = v * 3;
         positions[pOff] = bd.getFloat32(base, Endian.little);
         positions[pOff + 1] = bd.getFloat32(base + 4, Endian.little);
-        positions[pOff + 2] = -bd.getFloat32(base + 8, Endian.little);
+        positions[pOff + 2] = bd.getFloat32(base + 8, Endian.little);
         final frame = Quaternion(
           bd.getFloat32(base + 12, Endian.little),
           bd.getFloat32(base + 16, Endian.little),
@@ -1269,7 +1298,7 @@ _UnpackedStreams? _unpackVertexStreams(
             : frame.asRotationMatrix().transform(Vector3(0, 0, 1));
         normals[pOff] = normal.x;
         normals[pOff + 1] = normal.y;
-        normals[pOff + 2] = -normal.z;
+        normals[pOff + 2] = normal.z;
       }
       return _UnpackedStreams(
         vertexCount: vCount,
@@ -1288,6 +1317,7 @@ Uint32List? _unpackTriangleIndices({
   required Uint8List? idxBytes,
   required String? idxFormat,
   required String topology,
+  bool swapWinding = false,
 }) {
   Uint32List raw;
   if (idxBytes == null || idxBytes.isEmpty) {
@@ -1313,15 +1343,15 @@ Uint32List? _unpackTriangleIndices({
     }
   }
 
+  Uint32List? tris;
   if (topology == 'triangle' || topology.isEmpty) {
     final triCount = raw.length ~/ 3;
     if (triCount == 0) return null;
-    return Uint32List.sublistView(raw, 0, triCount * 3);
-  }
-  if (topology == 'triangleStrip') {
+    tris = Uint32List.sublistView(raw, 0, triCount * 3);
+  } else if (topology == 'triangleStrip') {
     if (raw.length < 3) return null;
     final triCount = raw.length - 2;
-    final tris = Uint32List(triCount * 3);
+    tris = Uint32List(triCount * 3);
     for (var t = 0; t < triCount; t++) {
       if (t.isEven) {
         tris[t * 3] = raw[t];
@@ -1333,7 +1363,14 @@ Uint32List? _unpackTriangleIndices({
         tris[t * 3 + 2] = raw[t + 2];
       }
     }
-    return tris;
   }
-  return null;
+  if (tris == null) return null;
+  if (swapWinding) {
+    for (var t = 0; t < tris.length; t += 3) {
+      final tmp = tris[t + 1];
+      tris[t + 1] = tris[t + 2];
+      tris[t + 2] = tmp;
+    }
+  }
+  return tris;
 }

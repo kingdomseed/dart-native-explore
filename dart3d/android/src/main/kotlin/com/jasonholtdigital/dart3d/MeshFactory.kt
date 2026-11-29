@@ -158,6 +158,7 @@ object MeshFactory {
         vertexBytes: ByteArray,
         layout: String?,
         defaultWeights: FloatArray,
+        mirrorZ: Boolean = false,
     ): MorphData {
         val info = layoutInfo(layout)
         val count = vertexBytes.size / info.strideBytes
@@ -173,9 +174,7 @@ object MeshFactory {
         }
         val normalBase = slab
         val tangentBase = slab + if (hasNormalDeltas) slab else 0
-        // p3t4 is already native space — its deltas land unmirrored
-        // (iOS's `mirror = !decoded.nativeSpace`).
-        val mirror = info.form != LayoutForm.P3T4
+        val mirror = mirrorZ && info.form != LayoutForm.P3T4
         // A tangent quat is only producible when a normal stream
         // exists — p3t4 carries positions + quats but no normals.
         val wantTangents = (hasNormalDeltas || hasTangentDeltas) &&
@@ -186,22 +185,23 @@ object MeshFactory {
         } else null
         val input = ByteBuffer.wrap(vertexBytes).order(ByteOrder.LITTLE_ENDIAN)
         for (v in 0 until count) {
-            // Base normal/tangent in engine space — the same
-            // conversions decodeUpstreamVertices applies to the vertex
-            // buffer. Positions don't need the base: Filament's
-            // morph shader re-adds it.
             val baseN: FloatArray
             val baseT: FloatArray
             if (info.form == LayoutForm.P3T4) {
-                baseN = floatArrayOf(0f, 0f, -1f)
-                baseT = floatArrayOf(1f, 0f, 0f, -1f)
+                baseN = floatArrayOf(0f, 0f, 1f)
+                baseT = floatArrayOf(1f, 0f, 0f, 1f)
             } else {
                 val vf = readVertex(input, info, count, v)
-                baseN = normalize(vf.nx, vf.ny, -vf.nz, 0f, 0f, -1f)
+                baseN = normalize(
+                    vf.nx, vf.ny, if (mirror) -vf.nz else vf.nz,
+                    0f, 0f, if (mirror) -1f else 1f)
                 baseT = if (info.hasTangents) {
-                    floatArrayOf(vf.tx, vf.ty, -vf.tz, -vf.tw)
+                    floatArrayOf(
+                        vf.tx, vf.ty,
+                        if (mirror) -vf.tz else vf.tz,
+                        if (mirror) -vf.tw else vf.tw)
                 } else {
-                    floatArrayOf(1f, 0f, 0f, -1f)
+                    floatArrayOf(1f, 0f, 0f, if (mirror) -1f else 1f)
                 }
             }
             for (t in 0 until targetCount) {
@@ -260,6 +260,7 @@ object MeshFactory {
         topology: Topology,
         swapTriangleWinding: Boolean,
         wireBounds: FloatArray?,
+        mirrorZ: Boolean = false,
     ): MeshData {
         val info = layoutInfo(layout)
         if (vertexBytes.isEmpty() || vertexBytes.size % info.strideBytes != 0) {
@@ -288,7 +289,7 @@ object MeshFactory {
                     out.flip()
                 }
         } else {
-            decodeUpstreamVertices(vertexBytes, info, vertexCount)
+            decodeUpstreamVertices(vertexBytes, info, vertexCount, mirrorZ)
         }
 
         val suppliedIndices = indexBytes != null
@@ -341,7 +342,11 @@ object MeshFactory {
     }
 
     /** Extracts native-space positions from a `vertexBuffer` payload. */
-    fun positionsFromPayload(bytes: ByteArray, layout: String?): FloatArray {
+    fun positionsFromPayload(
+        bytes: ByteArray,
+        layout: String?,
+        mirrorZ: Boolean = false,
+    ): FloatArray {
         val info = layoutInfo(layout)
         if (bytes.isEmpty() || bytes.size % info.strideBytes != 0) {
             throw PayloadDecodeException(
@@ -350,12 +355,13 @@ object MeshFactory {
         val count = bytes.size / info.strideBytes
         val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val result = FloatArray(count * 3)
+        val doMirror = mirrorZ && info.form != LayoutForm.P3T4
         for (i in 0 until count) {
             val base = if (info.form == LayoutForm.SOA) i * 12 else i * info.strideBytes
             result[i * 3] = input.getFloat(base)
             result[i * 3 + 1] = input.getFloat(base + 4)
             val z = input.getFloat(base + 8)
-            result[i * 3 + 2] = if (info.form == LayoutForm.P3T4) z else -z
+            result[i * 3 + 2] = if (doMirror) -z else z
         }
         return result
     }
@@ -391,6 +397,7 @@ object MeshFactory {
         bytes: ByteArray,
         info: LayoutInfo,
         count: Int,
+        mirrorZ: Boolean,
     ): ByteBuffer {
         val stride = if (info.skinned) {
             PAYLOAD_SKINNED_VERTEX_STRIDE_BYTES
@@ -402,17 +409,21 @@ object MeshFactory {
             .order(ByteOrder.nativeOrder())
         for (i in 0 until count) {
             val v = readVertex(input, info, count, i)
-            val normal = normalize(v.nx, v.ny, -v.nz, 0f, 0f, -1f)
+            val normal = normalize(
+                v.nx, v.ny, if (mirrorZ) -v.nz else v.nz,
+                0f, 0f, if (mirrorZ) -1f else 1f)
             val tangent = if (info.hasTangents) {
-                floatArrayOf(v.tx, v.ty, -v.tz, -v.tw)
+                floatArrayOf(
+                    v.tx, v.ty,
+                    if (mirrorZ) -v.tz else v.tz,
+                    if (mirrorZ) -v.tw else v.tw)
             } else {
-                // Legacy packUnskinned's neutral tangent is mirrored too.
-                floatArrayOf(1f, 0f, 0f, -1f)
+                floatArrayOf(1f, 0f, 0f, if (mirrorZ) -1f else 1f)
             }
             val q = tangentQuaternion(normal, tangent)
             output.putFloat(v.px)
             output.putFloat(v.py)
-            output.putFloat(-v.pz)
+            output.putFloat(if (mirrorZ) -v.pz else v.pz)
             q.forEach { output.putFloat(it) }
             output.putFloat(v.u)
             output.putFloat(v.v)
@@ -1074,7 +1085,7 @@ object MeshFactory {
         val t0 = V3(-hx, size.y, hz)
         val t1 = V3(hx, size.y, hz)
         val slopeNormal = V3(0f, size.z, -size.y).normalized()
-        val b = ProcBuilder(reflectZ = true)
+        val b = ProcBuilder(reflectZ = false)
 
         fun quad(a: V3, bv: V3, c: V3, d: V3, n: V3) {
             val base = b.vertexCount
@@ -1102,7 +1113,7 @@ object MeshFactory {
     }
 
     fun ring(innerRadius: Float, outerRadius: Float, segments: Int): MeshData {
-        val b = ProcBuilder(reflectZ = true)
+        val b = ProcBuilder(reflectZ = false)
         val n = V3(0f, 1f, 0f)
         for (s in 0..segments) {
             val theta = (2 * PI * s / segments).toFloat()
@@ -1456,13 +1467,12 @@ object MeshFactory {
     fun extrude(
         points: List<V3>, profile: List<V2>, stations: Int, caps: Boolean,
     ): MeshData {
-        val documentPoints = points.map { V3(it.x, it.y, -it.z) }
-        val path = catmullRomPath(documentPoints, closed = false)
+        val path = catmullRomPath(points, closed = false)
         val frames = path.evenlySpacedFrames(stations)
         val length = path.length
         val clockwise = profileSignedArea(profile) < 0f
         val normals = profileNormals(profile)
-        val b = ProcBuilder(reflectZ = true)
+        val b = ProcBuilder(reflectZ = false)
         val ringBases = ArrayList<Int>(stations)
         for (i in 0 until stations) {
             val frame = frames[i]

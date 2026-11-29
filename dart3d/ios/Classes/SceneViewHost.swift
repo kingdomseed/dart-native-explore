@@ -732,7 +732,7 @@ final class SceneViewHost: SCNView {
 
     /// `fscene` format version of the last manifest — the seeded
     /// decode context for surgical ops needs it for legacy rules.
-    private(set) var lastFormatVersion = 5
+    private(set) var lastFormatVersion = 6
 
     /// This view's framework viewId — the token native→Dart events
     /// carry so the right `SceneController` picks them up. Stamped by
@@ -1582,9 +1582,8 @@ final class SceneViewHost: SCNView {
             guard let node = physicsNode(json),
                   let body = node.physicsBody,
                   let t = vec(json["torque"]), t.count == 4 else { return }
-            // Axis is a pseudovector: mirrors like a quaternion axis.
             body.applyTorque(
-                SCNVector4(Float(-t[0]), Float(-t[1]), Float(t[2]), Float(t[3])),
+                SCNVector4(Float(t[0]), Float(t[1]), Float(t[2]), Float(t[3])),
                 asImpulse: true)
         case "setVelocity":
             guard let node = physicsNode(json),
@@ -1597,7 +1596,7 @@ final class SceneViewHost: SCNView {
             }
             if let a = vec(json["angularVelocity"]), a.count == 4 {
                 body.angularVelocity = SCNVector4(
-                    Float(-a[0]), Float(-a[1]), Float(a[2]), Float(a[3]))
+                    Float(a[0]), Float(a[1]), Float(a[2]), Float(a[3]))
             }
         case "clearForces":
             physicsNode(json)?.physicsBody?.clearAllForces()
@@ -3289,8 +3288,8 @@ final class SceneViewHost: SCNView {
             let p = node.presentation.worldPosition
             let r = node.presentation.worldOrientation
             poses.append("{\"node\":\(refJSON(key)),"
-                + "\"p\":[\(p.x),\(p.y),\(-p.z)],"
-                + "\"r\":[\(-r.x),\(-r.y),\(r.z),\(r.w)]}")
+                + "\"p\":[\(p.x),\(p.y),\(p.z)],"
+                + "\"r\":[\(r.x),\(r.y),\(r.z),\(r.w)]}")
         }
         fireEvent(type: 4, payload: "{\"q\":\(q),\"type\":\"pose\","
             + "\"poses\":[\(poses.joined(separator: ","))]}")
@@ -3331,8 +3330,8 @@ final class SceneViewHost: SCNView {
             let d = (dx * dx + dy * dy + dz * dz).squareRoot()
             hits.append((d, "{\"node\":\(refJSON(key)),"
                 + "\"collider\":\(colliderIndexByKey[key] ?? 0),"
-                + "\"p\":[\(p.x),\(p.y),\(-p.z)],"
-                + "\"n\":[\(n.x),\(n.y),\(-n.z)],\"d\":\(d)}"))
+                + "\"p\":[\(p.x),\(p.y),\(p.z)],"
+                + "\"n\":[\(n.x),\(n.y),\(n.z)],\"d\":\(d)}"))
         }
         hits.sort { $0.d < $1.d }
         fireEvent(type: 4, payload: "{\"q\":\(q),\"type\":\"raycast\","
@@ -3419,8 +3418,8 @@ final class SceneViewHost: SCNView {
             let d = Float(c.sweepTestFraction) * segLen
             hits.append((d, "{\"node\":\(refJSON(key)),"
                 + "\"collider\":\(colliderIndexByKey[key] ?? 0),"
-                + "\"p\":[\(p.x),\(p.y),\(-p.z)],"
-                + "\"n\":[\(n.x),\(n.y),\(-n.z)],\"d\":\(d)}"))
+                + "\"p\":[\(p.x),\(p.y),\(p.z)],"
+                + "\"n\":[\(n.x),\(n.y),\(n.z)],\"d\":\(d)}"))
         }
         hits.sort { $0.d < $1.d }
         fireEvent(type: 4, payload: "{\"q\":\(q),\"type\":\"shapecast\","
@@ -3467,7 +3466,7 @@ final class SceneViewHost: SCNView {
         var curPos = startPos
         let rot = node.simdWorldOrientation
         let initialDisp = simd_float3(
-            Float(dWire[0]), Float(dWire[1]), Float(-dWire[2]))
+            Float(dWire[0]), Float(dWire[1]), Float(dWire[2]))
         var rem = initialDisp
         let up = st.up
         let maxClimbCos = cos(st.maxSlopeClimbAngle)
@@ -3737,9 +3736,9 @@ final class SceneViewHost: SCNView {
         let lp = node.simdPosition
         fireEvent(type: 4, payload:
             "{\"q\":\(q),\"type\":\"moveCharacter\","
-            + "\"translation\":[\(actualDisp.x),\(actualDisp.y),\(-actualDisp.z)],"
-            + "\"p\":[\(curPos.x),\(curPos.y),\(-curPos.z)],"
-            + "\"localPos\":[\(lp.x),\(lp.y),\(-lp.z)],"
+            + "\"translation\":[\(actualDisp.x),\(actualDisp.y),\(actualDisp.z)],"
+            + "\"p\":[\(curPos.x),\(curPos.y),\(curPos.z)],"
+            + "\"localPos\":[\(lp.x),\(lp.y),\(lp.z)],"
             + "\"grounded\":\(grounded),"
             + "\"slidingDownSlope\":\(slidingDownSlope)}")
     }
@@ -3886,9 +3885,7 @@ final class SceneViewHost: SCNView {
         if let v = vec(json["anchorB"]), v.count == 3 {
             rec.anchorB = D3Wire.position(v)
         }
-        let axis: ([Double]) -> SCNVector3 = type == "revolute"
-            ? { SCNVector3(Float(-$0[0]), Float(-$0[1]), Float($0[2])) }
-            : { D3Wire.position($0) }
+        let axis: ([Double]) -> SCNVector3 = { D3Wire.position($0) }
         if let v = vec(json["axisA"]), v.count == 3 {
             rec.axisA = axis(v)
         }
@@ -4485,8 +4482,6 @@ final class SceneViewHost: SCNView {
         case 1: u.y = 1
         default: u.z = 1
         }
-        u = i >= 3 ? SCNVector3(-u.x, -u.y, u.z)
-                   : SCNVector3(u.x, u.y, -u.z)
         guard let basis else { return u }
         let r = simd_act(
             simd_quaternion(basis.x, basis.y, basis.z, basis.w),
@@ -5862,8 +5857,8 @@ extension SceneViewHost: SCNSceneRendererDelegate {
                 let s = UInt32(key >> 32), i = UInt32(key & 0xFFFFFFFF)
                 parts.append(
                     "{\"s\":\(s),\"i\":\(i),"
-                    + "\"p\":[\(p.x),\(p.y),\(-p.z)],"
-                    + "\"r\":[\(-q.x),\(-q.y),\(q.z),\(q.w)]}"
+                    + "\"p\":[\(p.x),\(p.y),\(p.z)],"
+                    + "\"r\":[\(q.x),\(q.y),\(q.z),\(q.w)]}"
                 )
             }
             fireEvent(type: 2,
@@ -5952,8 +5947,8 @@ extension SceneViewHost: SCNPhysicsContactDelegate {
             + "\"b\":\(refJSON(kb)),\"cb\":\(colliderIndexByKey[kb] ?? 0)"
         if began && !trigger {
             let p = contact.contactPoint, n = contact.contactNormal
-            payload += ",\"points\":[{\"p\":[\(p.x),\(p.y),\(-p.z)],"
-                + "\"n\":[\(n.x),\(n.y),\(-n.z)],"
+            payload += ",\"points\":[{\"p\":[\(p.x),\(p.y),\(p.z)],"
+                + "\"n\":[\(n.x),\(n.y),\(n.z)],"
                 + "\"imp\":\(contact.collisionImpulse),"
                 + "\"sep\":\(-contact.penetrationDistance)}]"
         }

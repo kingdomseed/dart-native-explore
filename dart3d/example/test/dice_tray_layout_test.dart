@@ -60,12 +60,12 @@ void main() {
       test('the play area projects exactly onto the inset screen rect', () {
         final p = layout.play;
         final (x0, y0) = layout.project(
-          Vector3(p.xMin, 0, p.zMax),
+          Vector3(p.xMin, 0, p.zMin),
           width: screen.w,
           height: screen.h,
         );
         final (x1, y1) = layout.project(
-          Vector3(p.xMax, 0, p.zMin),
+          Vector3(p.xMax, 0, p.zMax),
           width: screen.w,
           height: screen.h,
         );
@@ -75,11 +75,11 @@ void main() {
         expect(y1, closeTo(screen.h - screen.b, 1e-3));
       });
 
-      test('camera looks straight down with screen-up = +Z', () {
+      test('camera looks straight down with screen-up = -Z', () {
         final m = layout.camera.rotation.asRotationMatrix();
-        final fwd = m * Vector3(0, 0, 1), up = m * Vector3(0, 1, 0);
+        final fwd = m * Vector3(0, 0, -1), up = m * Vector3(0, 1, 0);
         expect(fwd.y, closeTo(-1, 1e-3));
-        expect(up.z, closeTo(1, 1e-3));
+        expect(up.z, closeTo(-1, 1e-3));
       });
 
       test('each wall face contains the eye and its play edge', () {

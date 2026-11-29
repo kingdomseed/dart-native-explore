@@ -345,6 +345,7 @@ Map<String, Object?> encodeSkinSpec(SkinSpec skin, SceneDocument doc) {
     'joints': [for (final j in skin.joints) idKey(j)],
     'inverseBindMatrices': idKey(skin.inverseBindMatrices),
     if (skin.skeleton != null) 'skeleton': idKey(skin.skeleton!),
+    if (skin.legacyLeftHanded) 'legacyLeftHanded': true,
   };
 }
 
@@ -368,6 +369,7 @@ Map<String, Object?> encodeAnimationSpec(
           'keyframes': idKey(ch.keyframes),
         },
     ],
+    if (animation.legacyLeftHanded) 'legacyLeftHanded': true,
     if (animation is Dart3dAnimationSpec &&
         animation.propertyChannels.isNotEmpty)
       'd3:properties': [
@@ -398,7 +400,7 @@ Map<String, Object?> encodeAnimationSpec(
 /// Ordinary channels retain upstream decoding, including unknown-kind rejection.
 AnimationSpec decodeAnimationSpec(LocalId id, Map<String, Object?> entry) {
   final ordinary = decodeDocument(<String, dynamic>{
-    'fscene': 5,
+    'fscene': currentFsceneVersion,
     'documentId': DocumentId(Uint8List(16)).toToken(),
     'stage': <String, dynamic>{},
     'animations': {
@@ -463,6 +465,7 @@ AnimationSpec _decodePropertyChannels(
   return Dart3dAnimationSpec(
     id,
     name: ordinary.name,
+    legacyLeftHanded: ordinary.legacyLeftHanded,
     channels: ordinary.channels,
     propertyChannels: channels,
   );
@@ -775,6 +778,7 @@ bool _skinChanged(SceneDocument? oldDoc, SceneDocument newDoc, SkinSpec skin) {
   final old = oldDoc?.skins[skin.id];
   if (old == null) return true;
   if (old.skeleton != skin.skeleton) return true;
+  if (old.legacyLeftHanded != skin.legacyLeftHanded) return true;
   if (!_listEquals(old.joints, skin.joints)) return true;
   return !_bytesEqual(
     oldDoc?.payload(old.inverseBindMatrices)?.bytes,

@@ -180,7 +180,7 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
     _frameRadius = scene.frameRadius;
 
     final dir = scene.cameraDir;
-    final azimuth = atan2(dir.x, -dir.z);
+    final azimuth = atan2(dir.x, dir.z);
     final elevation = asin(dir.y.clamp(-1.0, 1.0));
     final initialDist = scene.frameRadius * 2.8;
     final minDist = scene.frameRadius * 0.8;
@@ -598,7 +598,7 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
     final baseEye = _orbitController!.camera.position;
     final baseTarget = _orbitController!.camera.target;
     final fwd = (baseTarget - baseEye)..normalize();
-    final yaw = atan2(fwd.x, fwd.z);
+    final yaw = atan2(-fwd.x, -fwd.z);
     final pitch = asin(fwd.y.clamp(-1.0, 1.0));
 
     FlyCameraController(

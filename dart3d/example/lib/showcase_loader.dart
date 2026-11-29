@@ -63,9 +63,8 @@ const showcaseItems = [
     'dartnative_logo',
     'assets/showcase/dn_logo.fsceneb',
     'swept brush stroke · baked gradient + AO · 1 animation',
-    // The importer's handedness puts the glyph's reading side at −Z:
-    // face-on from there, a touch above and to the right.
-    cameraDir: (-0.24, 0.2, -1.0),
+    // Face-on from the glyph's reading side (+Z), a touch above.
+    cameraDir: (-0.24, 0.2, 1.0),
     stage: DnLogoStage.showcase,
     // Whole glyph plus margin through the spin and bob.
     frameMargin: 1.1,
@@ -120,21 +119,21 @@ const showcaseItems = [
     'u1',
     kBuiltinU1Key,
     'U1: orbit/fly/follow cameras · 5-target BVH picking',
-    cameraDir: (0.0, 0.28, -1.0),
+    cameraDir: (0.0, 0.28, 1.0),
     frameMargin: 1.15,
   ),
   ShowcaseItem(
     'w17',
     kBuiltinW17SkyKey,
     'W17: Rayleigh/Mie physical sky · skyEnvironment IBL · sunLight',
-    cameraDir: (0.0, 0.10, -1.0),
+    cameraDir: (0.0, 0.10, 1.0),
     frameMargin: 1.15,
   ),
   ShowcaseItem(
     'w19',
     kBuiltinW19CharacterKey,
     'W19: characterController · autostep · slope slide · dynamic push',
-    cameraDir: (0.0, 0.25, -1.0),
+    cameraDir: (0.0, 0.25, 1.0),
     frameMargin: 1.15,
   ),
 ];
@@ -328,17 +327,17 @@ ShowcaseScene? loadShowcaseScene(
 
   // The 3/4 model-viewer camera: up and south-west of center (unless
   // the item authors its own direction). With the
-  // +Z forward convention the pose decomposes as Ry(yaw)·Rx(pitch)
+  // −Z forward convention the pose decomposes as Ry(yaw)·Rx(pitch)
   // over forward = −cameraDir.
   final authoredDir = item.cameraDir;
   final cameraDir =
       (authoredDir == null
-            ? Vector3(-0.52, 0.36, -0.77)
+            ? Vector3(-0.52, 0.36, 0.77)
             : Vector3(authoredDir.$1, authoredDir.$2, authoredDir.$3))
         ..normalize();
   final fwd = -cameraDir;
-  final pitch = -asin(fwd.y.clamp(-1.0, 1.0));
-  final yaw = atan2(fwd.x, fwd.z);
+  final pitch = asin(fwd.y.clamp(-1.0, 1.0));
+  final yaw = atan2(-fwd.x, -fwd.z);
   final camera = doc.createNode(
     name: 'showcase.camera',
     transform: TrsTransform(
@@ -366,8 +365,8 @@ ShowcaseScene? loadShowcaseScene(
     doc.createNode(
       name: 'showcase.key',
       transform: TrsTransform(
-        // Travels down and away from the camera (upstream +Z travel).
-        rotation: aimAlong(Vector3(0.3, -0.8, 0.5)),
+        // Travels down and away from the camera (−Z travel).
+        rotation: aimAlong(Vector3(0.3, -0.8, -0.5)),
       ),
       components: [
         ComponentSpec(

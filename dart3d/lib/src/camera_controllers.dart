@@ -248,7 +248,7 @@ class OrbitCameraController extends CameraController {
     final tgt = (target ?? cam.target).clone();
     final offset = cam.position - tgt;
     final dist = math.max(offset.length, minDistance);
-    final az = dist > 1e-6 ? math.atan2(offset.x, -offset.z) : 0.0;
+    final az = dist > 1e-6 ? math.atan2(offset.x, offset.z) : 0.0;
     final el = dist > 1e-6
         ? math.asin((offset.y / dist).clamp(-1.0, 1.0))
         : 0.3;
@@ -453,12 +453,12 @@ class OrbitCameraController extends CameraController {
     final sinEl = math.sin(elevation);
     final sinAz = math.sin(azimuth);
     final cosAz = math.cos(azimuth);
-    // At azimuth = 0, elevation = 0: offset is (0, 0, -distance), so camera
-    // sits at -Z looking toward target at +Z.
+    // At azimuth = 0, elevation = 0: offset is (0, 0, +distance), so camera
+    // sits at +Z looking toward target along -Z (RH format 6).
     final offset = Vector3(
       distance * cosEl * sinAz,
       distance * sinEl,
-      -distance * cosEl * cosAz,
+      distance * cosEl * cosAz,
     );
     camera.position = _target + offset;
     camera.target = _target.clone();
@@ -507,9 +507,9 @@ class FlyCameraController extends CameraController {
     if (dir.length2 > 1e-12) {
       dir.normalize();
     } else {
-      dir.setValues(0, 0, 1);
+      dir.setValues(0, 0, -1);
     }
-    final yaw = math.atan2(dir.x, dir.z);
+    final yaw = math.atan2(-dir.x, -dir.z);
     final pitch = math.asin(dir.y.clamp(-1.0, 1.0));
     return FlyCameraController(
       camera: cam,
@@ -568,17 +568,17 @@ class FlyCameraController extends CameraController {
     _syncCameraTarget();
   }
 
-  /// Forward unit vector in `.fscene` world space (`+Z` at `yaw=0, pitch=0`).
+  /// Forward unit vector in `.fscene` format 6 RH world space (`-Z` at `yaw=0, pitch=0`).
   Vector3 get forwardDirection => Vector3(
-    math.cos(pitch) * math.sin(yaw),
+    -math.cos(pitch) * math.sin(yaw),
     math.sin(pitch),
-    math.cos(pitch) * math.cos(yaw),
+    -math.cos(pitch) * math.cos(yaw),
   )..normalize();
 
   @override
   void onPrimaryDrag(double dx, double dy) {
-    // Dragging right turns camera right (+yaw); dragging down looks down (-pitch).
-    lookBy(dx * lookSensitivity, -dy * lookSensitivity);
+    // Dragging right turns camera right (-yaw in RH); dragging down looks down (-pitch).
+    lookBy(-dx * lookSensitivity, -dy * lookSensitivity);
   }
 
   @override
@@ -685,7 +685,7 @@ class FollowCameraController extends CameraController {
     this.rotateOffsetWithTarget = true,
     this.positionSmoothing = 0.85,
     this.targetSmoothing = 0.85,
-  }) : offset = (offset ?? Vector3(0, 2, -5)).clone(),
+  }) : offset = (offset ?? Vector3(0, 2, 5)).clone(),
        lookAtOffset = (lookAtOffset ?? Vector3(0, 0.5, 0)).clone() {
     snapToTarget();
   }
@@ -764,14 +764,14 @@ class FollowCameraController extends CameraController {
   void orbitBy(double deltaAzimuth, double deltaElevation) {
     final len = offset.length;
     if (len <= 1e-6) return;
-    final az = math.atan2(offset.x, -offset.z) + deltaAzimuth;
+    final az = math.atan2(offset.x, offset.z) + deltaAzimuth;
     final el = (math.asin((offset.y / len).clamp(-1.0, 1.0)) + deltaElevation)
         .clamp(-math.pi / 2 + 0.05, math.pi / 2 - 0.05);
     final cosEl = math.cos(el);
     offset = Vector3(
       len * cosEl * math.sin(az),
       len * math.sin(el),
-      -len * cosEl * math.cos(az),
+      len * cosEl * math.cos(az),
     );
   }
 

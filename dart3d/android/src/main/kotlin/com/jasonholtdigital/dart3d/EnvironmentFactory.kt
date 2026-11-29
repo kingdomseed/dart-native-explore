@@ -622,31 +622,29 @@ object EnvironmentFactory {
     // MARK: - Pixel transforms
 
     /**
-     * Bakes the LH→RH z-mirror plus `environmentRotationY` for
-     * Filament's equirect sampler — both compose to a pure column
-     * shift under its convention.
-     *
-     * Derivation: upstream samples `u = 0.5 + atan2(d.z, d.x)/2π`;
-     * Filament samples `u = 0.5 + atan2(d.x, d.z)/2π`, i.e.
-     * `u_F = 0.75 − u_up (mod 1)` — a mirror plus a quarter-turn. The
-     * env content must read as `E_up(RotY(θ)·S·d)` where
-     * `S = diag(1,1,−1)`; substituting gives `out[x] =
-     * src[(x − w/4 − round(θ·w/2π)) mod w]`. iOS bakes the same content
-     * with `src[w−1−x−s]` because SceneKit samples the upstream
-     * convention directly.
+     * Bakes `environmentRotationY` and optional `mirrorZ` (for legacy LH
+     * environments migrated from `.fscene` format ≤ 5) onto an equirect
+     * using the standard `u = 0.5 + atan2(z, x)/2π` longitude convention.
      */
-    fun filamentShifted(env: EnvPixels, rotationY: Double): EnvPixels {
+    fun filamentShifted(
+        env: EnvPixels,
+        rotationY: Double,
+        mirrorZ: Boolean = false,
+    ): EnvPixels {
         val bpp = if (env.isFloat) 16 else 4
         val w = env.width
         val h = env.height
-        val shift = w / 4 +
-            (rotationY / (2.0 * Math.PI) * w).roundToInt()
+        val shift = (rotationY / (2.0 * Math.PI) * w).roundToInt()
         val s = ((shift % w) + w) % w
         val out = ByteArray(env.data.size)
         val src = env.data
         for (y in 0 until h) {
             for (x in 0 until w) {
-                val sx = ((x - s) % w + w) % w
+                val sx = if (mirrorZ) {
+                    ((w - 1 - x - s) % w + w) % w
+                } else {
+                    ((x + s) % w + w) % w
+                }
                 val so = (y * w + sx) * bpp
                 val dOff = (y * w + x) * bpp
                 for (k in 0 until bpp) {
@@ -913,9 +911,7 @@ object EnvironmentFactory {
                     g = srgbToLinear((env.data[o + 1].toInt() and 0xFF) / 255.0)
                     b = srgbToLinear((env.data[o + 2].toInt() and 0xFF) / 255.0)
                 }
-                // Filament-convention direction: swap x/z — upstream's
-                // atan2(z,x) longitude → Filament's atan2(x,z).
-                accumulateSh(coefficients, dirZ, dirY, dirX, r, g, b, weightRow)
+                accumulateSh(coefficients, dirX, dirY, dirZ, r, g, b, weightRow)
             }
         }
         // Fold in the Lambertian convolution band factors (A_l) divided
@@ -1062,7 +1058,7 @@ object EnvironmentFactory {
                         val nx = dx * invLen
                         val ny = (dy * invLen).coerceIn(-1.0, 1.0)
                         val nz = dz * invLen
-                        var uf = 0.5f + atan2(nx, nz).toFloat() * invTwoPi
+                        var uf = 0.5f + atan2(nz, nx).toFloat() * invTwoPi
                         if (uf < 0f) uf += 1f else if (uf >= 1f) uf -= 1f
                         val vf = (0.5f - asin(ny).toFloat() * invPi).coerceIn(0f, 1f)
                         u[idx] = uf

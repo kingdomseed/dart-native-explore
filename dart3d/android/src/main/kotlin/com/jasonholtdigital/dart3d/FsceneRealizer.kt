@@ -488,7 +488,7 @@ object FsceneRealizer {
         } catch (e: Exception) {
             Log.w(TAG, "loadScene: manifest is not a JSON object"); return
         }
-        val ctx = Context(host, json.optInt("fscene", 5))
+        val ctx = Context(host, json.optInt("fscene", 6))
         ctx.decodePayloads(json.optJSONObject("payloads"))
         if (preserveStage) ctx.payloadSpecs.putAll(host.opPayloadSpecs)
         ctx.decodeResources(json.optJSONObject("resources"))
@@ -1224,9 +1224,11 @@ object FsceneRealizer {
             }
             val start = System.nanoTime()
             try {
-                val swapWinding = !isP3t4 && indexToken != null &&
+                val legacyLH = r.optBoolean("legacyLeftHanded", false) || fsceneVersion < 6
+                val legacyWinding = r.optBoolean("legacyWinding", false) || fsceneVersion < 5
+                val swapWinding = !isP3t4 &&
                     topology == MeshFactory.Topology.TRIANGLES &&
-                    !r.optBoolean("legacyWinding", false) && fsceneVersion >= 5
+                    (legacyLH != legacyWinding)
                 val md = MeshFactory.fromPayload(
                     vertexBytes = vertexBytes,
                     layout = vertexMeta.layout,
@@ -1235,12 +1237,13 @@ object FsceneRealizer {
                     topology = topology,
                     swapTriangleWinding = swapWinding,
                     wireBounds = decodeGeometryBounds(key, r.optJSONObject("bounds")),
+                    mirrorZ = legacyLH,
                 )
                 // W11 morph deltas — decoded alongside the base mesh;
                 // a missing/short payload keeps the base either way
                 // (iOS decodeMorphTargets defers rather than failing
                 // the geometry).
-                decodeMorphTargets(key, r, md, vertexBytes, vertexMeta.layout)
+                decodeMorphTargets(key, r, md, vertexBytes, vertexMeta.layout, mirrorZ = legacyLH)
                 geometries[key] = md
                 val elapsedMs = (System.nanoTime() - start) / 1_000_000
                 Log.i(TAG, "geometry $key: decoded ${md.vertexCount} verts in ${elapsedMs}ms")
@@ -1265,6 +1268,7 @@ object FsceneRealizer {
         private fun decodeMorphTargets(
             key: Long, r: JSONObject, md: MeshFactory.MeshData,
             vertexBytes: ByteArray, layout: String?,
+            mirrorZ: Boolean = false,
         ) {
             val m = r.optJSONObject("morphTargets") ?: return
             val pid = m.optString("deltas").takeIf { it.isNotEmpty() }
@@ -1296,6 +1300,7 @@ object FsceneRealizer {
                     vertexBytes = vertexBytes,
                     layout = layout,
                     defaultWeights = defaults,
+                    mirrorZ = mirrorZ,
                 )
             } catch (e: MeshFactory.PayloadDecodeException) {
                 warnOnce("geometry:$key:morph.decode",
@@ -1332,8 +1337,10 @@ object FsceneRealizer {
             val maxX = maxOf(min.optDouble(0), max.optDouble(0)).toFloat()
             val minY = minOf(min.optDouble(1), max.optDouble(1)).toFloat()
             val maxY = maxOf(min.optDouble(1), max.optDouble(1)).toFloat()
-            val nativeMinZ = -maxOf(min.optDouble(2), max.optDouble(2)).toFloat()
-            val nativeMaxZ = -minOf(min.optDouble(2), max.optDouble(2)).toFloat()
+            val minZ = minOf(min.optDouble(2), max.optDouble(2)).toFloat()
+            val maxZ = maxOf(min.optDouble(2), max.optDouble(2)).toFloat()
+            val nativeMinZ = if (fsceneVersion >= 6) minZ else -maxZ
+            val nativeMaxZ = if (fsceneVersion >= 6) maxZ else -minZ
             return floatArrayOf(
                 (minX + maxX) * 0.5f,
                 (minY + maxY) * 0.5f,
@@ -1475,7 +1482,7 @@ object FsceneRealizer {
                         (p.tag("width").d3Double() ?: 1.0).toFloat(),
                         seg(p, "stations", 64, min = 2),
                         MeshFactory.V3(
-                            u[0].toFloat(), u[1].toFloat(), -u[2].toFloat()),
+                            u[0].toFloat(), u[1].toFloat(), u[2].toFloat()),
                         p.tag("closed").d3Bool() == true)
                 }
                 in FACING_SHAPES -> {
@@ -1518,7 +1525,7 @@ object FsceneRealizer {
                 val v = list.opt(i).d3Vec3() ?: return null
                 if (v.size < 3) return null
                 out.add(MeshFactory.V3(
-                    v[0].toFloat(), v[1].toFloat(), -v[2].toFloat()))
+                    v[0].toFloat(), v[1].toFloat(), v[2].toFloat()))
             }
             return out
         }
@@ -2797,11 +2804,12 @@ object FsceneRealizer {
                         Log.i(TAG, "skin $key: inverseBindMatrices has " +
                             "${floats.size} floats; expected $need")
                     }
+                    val legacyLH = def.optBoolean("legacyLeftHanded", false) || fsceneVersion < 6
                     for (j in 0 until jointKeys.size) {
                         val b = j * 16
                         if (b + 16 > floats.size) break
-                        ibms[j] = D3Wire.matrix(
-                            DoubleArray(16) { floats[b + it].toDouble() })
+                        val m = DoubleArray(16) { floats[b + it].toDouble() }
+                        ibms[j] = if (legacyLH) D3Wire.mirrorMatrix(m) else D3Wire.matrix(m)
                     }
                 } else {
                     awaiting = true
@@ -2888,13 +2896,14 @@ object FsceneRealizer {
                 var quat = FloatArray(0)
                 var weights = FloatArray(0)
                 var targetCount = 0
+                val legacyLH = def.optBoolean("legacyLeftHanded", false) || fsceneVersion < 6
                 when (kind) {
                     DecodedChannel.Kind.TRANSLATION -> {
                         val n = minOf(times.size, vals.size / 3)
                         vec3 = FloatArray(n * 3) { j ->
                             val b = (j / 3) * 3
                             val c = j % 3
-                            if (c == 2) -vals[b + 2] else vals[b + c]
+                            if (c == 2 && legacyLH) -vals[b + 2] else vals[b + c]
                         }
                     }
                     DecodedChannel.Kind.SCALE -> {
@@ -2906,8 +2915,8 @@ object FsceneRealizer {
                         quat = FloatArray(n * 4) { j ->
                             val b = (j / 4) * 4
                             when (j % 4) {
-                                0 -> -vals[b]
-                                1 -> -vals[b + 1]
+                                0 -> if (legacyLH) -vals[b] else vals[b]
+                                1 -> if (legacyLH) -vals[b + 1] else vals[b + 1]
                                 2 -> vals[b + 2]
                                 else -> vals[b + 3]
                             }
@@ -4303,7 +4312,7 @@ object FsceneRealizer {
             val wireDir: DoubleArray? = when (type) {
                 LightManager.Type.DIRECTIONAL ->
                     p.tag("localDirection").d3Vec3()
-                        ?: doubleArrayOf(0.0, 0.0, 1.0)
+                        ?: doubleArrayOf(0.0, 0.0, -1.0)
                 LightManager.Type.FOCUSED_SPOT, LightManager.Type.SPOT ->
                     p.tag("direction").d3Vec3()
                         ?: doubleArrayOf(0.0, -1.0, 0.0)
@@ -4959,8 +4968,9 @@ object FsceneRealizer {
                 "convexHull" -> {
                     val token = payloadToken(map.tag("vertices"))
                         ?: payloadToken(map.tag("points"))
+                    val legacyLH = (map.tag("legacyLeftHanded").d3Bool() == true) || fsceneVersion < 6
                     val payloadPositions = token?.let {
-                        decodeColliderPositions("convexHull", it)
+                        decodeColliderPositions("convexHull", it, mirrorZ = legacyLH)
                     }
                     val pos = payloadPositions ?: hullPositions(rec)
                     if (pos == null) {
@@ -4991,7 +5001,8 @@ object FsceneRealizer {
                                 "collider 'triMesh': payload vertices and indices must both be present; deriving from node geometry")
                             meshShape(rec, kind)
                         } else {
-                            val pos = decodeColliderPositions("triMesh", vertexToken)
+                            val legacyLH = (map.tag("legacyLeftHanded").d3Bool() == true) || fsceneVersion < 6
+                            val pos = decodeColliderPositions("triMesh", vertexToken, mirrorZ = legacyLH)
                             val idx = decodeColliderIndices("triMesh", indexToken)
                             if (pos != null && idx != null) {
                                 meshShape(pos, idx, kind) ?: meshShape(rec, kind)
@@ -5020,7 +5031,9 @@ object FsceneRealizer {
         private fun payloadToken(value: Any?): String? =
             (value as? String)?.takeIf { it.isNotEmpty() } ?: value.d3String()
 
-        private fun decodeColliderPositions(kind: String, token: String): FloatArray? {
+        private fun decodeColliderPositions(
+            kind: String, token: String, mirrorZ: Boolean = false,
+        ): FloatArray? {
             val key = D3Wire.localIdKey(token)
             if (key == null) {
                 warnOnce("collider:$kind:vertexToken:$token",
@@ -5044,10 +5057,10 @@ object FsceneRealizer {
                         val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
                         FloatArray(bytes.size / 4) { i ->
                             val value = input.getFloat(i * 4)
-                            if (i % 3 == 2) -value else value
+                            if (mirrorZ && i % 3 == 2) -value else value
                         }
                     }
-                    "vertexBuffer" -> MeshFactory.positionsFromPayload(bytes, meta.layout)
+                    "vertexBuffer" -> MeshFactory.positionsFromPayload(bytes, meta.layout, mirrorZ = mirrorZ)
                     else -> throw MeshFactory.PayloadDecodeException(
                         "vertices payload encoding '${meta.encoding}' is not floats or vertexBuffer")
                 }
@@ -5377,8 +5390,8 @@ object FsceneRealizer {
             }
             p.tag("angularVelocity").d3Vec4()?.let { a ->
                 bcs.setAngularVelocity(Vec3(
-                    (-a[0] * a[3]).toFloat(),
-                    (-a[1] * a[3]).toFloat(),
+                    (a[0] * a[3]).toFloat(),
+                    (a[1] * a[3]).toFloat(),
                     (a[2] * a[3]).toFloat()))
             }
             val body = host.world.addBody(
@@ -6093,8 +6106,9 @@ object FsceneRealizer {
                 val pixels = realizeEnvironmentSource(envRes, envKey)
                 if (pixels != null) {
                     val start = System.nanoTime()
+                    val envMirrorZ = envRes.optBoolean("environmentMirrorZ", false) || fsceneVersion < 6
                     val shifted =
-                        EnvironmentFactory.filamentShifted(pixels, rotationY)
+                        EnvironmentFactory.filamentShifted(pixels, rotationY, mirrorZ = envMirrorZ)
                     sh = EnvironmentFactory.projectEquirectSH(shifted)
                     val eq = EnvironmentFactory.normalizeEquirect(shifted)
                     val src =
@@ -6217,12 +6231,13 @@ object FsceneRealizer {
                                 .fenced { build(host.engine) }
                         }
                     } else {
+                        val envMirrorZ = envRes.optBoolean("environmentMirrorZ", false) || fsceneVersion < 6
                         val gp = EnvironmentFactory.filamentShifted(
                             EnvironmentFactory.gradientEquirectPixels(
                                 source,
                                 if (lightsScene) skyIntensity / maxOf(intensity, 1e-3)
                                 else 1.0),
-                            0.0)
+                            0.0, mirrorZ = envMirrorZ)
                         val gc = EnvironmentFactory.cubemapTextureFromEquirect(
                             host.engine, gp, faceSize = 64, maxMipLevels = 1)
                         skyTextures.add(gc)
@@ -6245,6 +6260,7 @@ object FsceneRealizer {
                                 .fenced { build(host.engine) }
                         }
                     } else {
+                        val envMirrorZ = envRes.optBoolean("environmentMirrorZ", false) || fsceneVersion < 6
                         val pp = EnvironmentFactory.filamentShifted(
                             EnvironmentFactory.physicalEquirectPixels(
                                 source,
@@ -6254,7 +6270,7 @@ object FsceneRealizer {
                                 width = 256,
                                 height = 128,
                                 conserveSunEnergy = false),
-                            0.0)
+                            0.0, mirrorZ = envMirrorZ)
                         val pc = EnvironmentFactory.cubemapTextureFromEquirect(
                             host.engine, pp, faceSize = 128, maxMipLevels = 1)
                         skyTextures.add(pc)

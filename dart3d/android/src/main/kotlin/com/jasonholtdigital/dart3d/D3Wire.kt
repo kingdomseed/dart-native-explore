@@ -98,25 +98,26 @@ object D3Wire {
     fun f32LE(d: ByteArray, offset: Int): Float =
         Float.fromBits(u32LE(d, offset))
 
-    // MARK: - LH → RH coordinate conversion (z-mirror)
+    // MARK: - Right-handed `.fscene` format 6 → Filament (identity)
 
-    /** [x,y,z] LH → [x,y,−z] RH. */
     fun position(t: DoubleArray): FloatArray =
-        floatArrayOf(t[0].toFloat(), t[1].toFloat(), -t[2].toFloat())
+        floatArrayOf(t[0].toFloat(), t[1].toFloat(), t[2].toFloat())
 
-    /** [x,y,z,w] LH → [−x,−y,z,w] RH. */
     fun quaternion(r: DoubleArray): FloatArray =
-        floatArrayOf(-r[0].toFloat(), -r[1].toFloat(), r[2].toFloat(), r[3].toFloat())
+        floatArrayOf(r[0].toFloat(), r[1].toFloat(), r[2].toFloat(), r[3].toFloat())
 
     fun scale(s: DoubleArray): FloatArray =
         floatArrayOf(s[0].toFloat(), s[1].toFloat(), s[2].toFloat())
 
+    /** Column-major 16-element matrix (OpenGL/Filament order). */
+    fun matrix(m: DoubleArray): FloatArray =
+        FloatArray(16) { m[it].toFloat() }
+
     /**
-     * `S·M·S` with `S = diag(1,1,−1,1)` — negates every element whose
-     * row or column (but not both) is the z axis. Input and output are
-     * column-major 16-element arrays (OpenGL/Filament order).
+     * `S·M·S` with `S = diag(1,1,−1,1)` — used only for `legacyLeftHanded`
+     * skin inverse-bind matrices migrated from `.fscene` format ≤ 5.
      */
-    fun matrix(m: DoubleArray): FloatArray {
+    fun mirrorMatrix(m: DoubleArray): FloatArray {
         val f = FloatArray(16) { m[it].toFloat() }
         for (j in 0..3) {
             for (i in 0..3) {

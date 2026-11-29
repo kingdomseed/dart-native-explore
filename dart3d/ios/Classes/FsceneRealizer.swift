@@ -40,7 +40,7 @@ enum FsceneRealizer {
             d3Log("loadScene: manifest is not a JSON object"); return
         }
 
-        let version = (json["fscene"] as? NSNumber)?.intValue ?? 5
+        let version = (json["fscene"] as? NSNumber)?.intValue ?? 6
         // The decode writes into the bound scene itself, cleared back
         // to defaults first. SceneKit forbids mutating one scene
         // inside a rendering callback of another — a fresh SCNScene
@@ -224,6 +224,7 @@ enum FsceneRealizer {
     struct AnimationDefinition {
         let name: String
         let channels: [AnimationChannelDefinition]
+        let legacyLeftHanded: Bool
 
         init?(_ json: [String: Any]) {
             var parsed: [AnimationChannelDefinition] = []
@@ -269,6 +270,7 @@ enum FsceneRealizer {
             }
             name = json["name"] as? String ?? ""
             channels = parsed
+            legacyLeftHanded = (json["legacyLeftHanded"] as? Bool) == true
         }
     }
 
@@ -1028,11 +1030,16 @@ enum FsceneRealizer {
             }
 
             let started = DispatchTime.now().uptimeNanoseconds
+            let legacyLH = (r["legacyLeftHanded"] as? Bool == true)
+                || formatVersion < 6
             guard let decoded = decodeVertexPayload(
-                bytes, layout: spec.layout, geometryKey: key) else { return }
+                bytes, layout: spec.layout, geometryKey: key,
+                mirrorZ: legacyLH) else { return }
             guard case let .ready(element) = decodeGeometryElement(
                 key, r, vertexCount: decoded.count,
-                nativeSpace: decoded.nativeSpace) else { return }
+                nativeSpace: decoded.nativeSpace,
+                legacyLeftHanded: legacyLH,
+                layout: spec.layout ?? "unskinned") else { return }
 
             var sources = [
                 floatSource(decoded.positions, .vertex, decoded.count, 3),
@@ -1076,7 +1083,8 @@ enum FsceneRealizer {
         }
 
         func decodeVertexPayload(_ data: Data, layout rawLayout: String?,
-                                 geometryKey key: UInt64)
+                                 geometryKey key: UInt64,
+                                 mirrorZ: Bool = false)
             -> DecodedVertices?
         {
             let layout = rawLayout ?? "unskinned"
@@ -1110,17 +1118,18 @@ enum FsceneRealizer {
             }
 
             let count = data.count / stride
+            let doMirror = mirrorZ && layout != "p3t4"
             var out = DecodedVertices(count: count,
-                                      nativeSpace: layout == "p3t4")
+                                      nativeSpace: !doMirror)
             func f(_ offset: Int) -> Float {
                 D3Wire.f32LE(data, data.startIndex + offset)
             }
-            func appendPosition(_ offset: Int, mirror: Bool = true) {
+            func appendPosition(_ offset: Int, mirror: Bool = doMirror) {
                 out.positions.append(f(offset))
                 out.positions.append(f(offset + 4))
                 out.positions.append(mirror ? -f(offset + 8) : f(offset + 8))
             }
-            func appendNormal(_ offset: Int, mirror: Bool = true) {
+            func appendNormal(_ offset: Int, mirror: Bool = doMirror) {
                 out.normals.append(f(offset))
                 out.normals.append(f(offset + 4))
                 out.normals.append(mirror ? -f(offset + 8) : f(offset + 8))
@@ -1139,11 +1148,11 @@ enum FsceneRealizer {
             func appendTangent(_ offset: Int) {
                 out.tangents.append(f(offset))
                 out.tangents.append(f(offset + 4))
-                out.tangents.append(-f(offset + 8))
-                out.tangents.append(-f(offset + 12))
+                out.tangents.append(doMirror ? -f(offset + 8) : f(offset + 8))
+                out.tangents.append(doMirror ? -f(offset + 12) : f(offset + 12))
             }
             func appendNeutralTangent() {
-                out.tangents.append(contentsOf: [1, 0, 0, -1])
+                out.tangents.append(contentsOf: [1, 0, 0, doMirror ? -1 : 1])
             }
             // JOINTS are f32 on the wire; the `.boneIndices` source takes
             // integer components (upstream stores them float-typed but the
@@ -1250,7 +1259,9 @@ enum FsceneRealizer {
 
         func decodeGeometryElement(
             _ key: UInt64, _ r: [String: Any], vertexCount: Int,
-            nativeSpace: Bool
+            nativeSpace: Bool,
+            legacyLeftHanded: Bool = false,
+            layout: String = "unskinned"
         ) -> ElementResult {
             let topology = r["topology"] as? String ?? "triangle"
             let primitiveType: SCNGeometryPrimitiveType
@@ -1330,19 +1341,19 @@ enum FsceneRealizer {
                 indices = (0..<vertexCount).map(UInt32.init)
             }
 
-            if !nativeSpace {
-                if topology == "triangle", indexed {
-                    let legacy = (r["legacyWinding"] as? Bool == true)
-                        || formatVersion < 5
-                    if !legacy {
-                        for i in stride(from: 0, to: indices.count - 2, by: 3) {
-                            indices.swapAt(i + 1, i + 2)
-                        }
+            let legacyWinding = (r["legacyWinding"] as? Bool == true)
+                || formatVersion < 5
+            let swapWinding = (legacyLeftHanded != legacyWinding)
+                && layout != "p3t4"
+            if swapWinding {
+                if topology == "triangle" {
+                    for i in stride(from: 0, to: indices.count - 2, by: 3) {
+                        indices.swapAt(i + 1, i + 2)
                     }
                 } else {
                     host.logOnce("geometry.\(key).winding.\(topology).\(indexed)",
                         "geometry \(key): winding migration does not apply "
-                        + "to \(indexed ? topology : "non-indexed") geometry")
+                        + "to \(topology) geometry")
                 }
             }
 
@@ -1454,7 +1465,7 @@ enum FsceneRealizer {
             guard let map = any as? [String: Any],
                   let min = rawVec3(map["min"]),
                   let max = rawVec3(map["max"]) else { return nil }
-            if nativeSpace {
+            if nativeSpace || formatVersion >= 6 {
                 return (SCNVector3(min[0], min[1], min[2]),
                         SCNVector3(max[0], max[1], max[2]))
             }
@@ -1741,7 +1752,7 @@ enum FsceneRealizer {
                     GeometryFactory.ribbon(pts,
                         width: Float(d3Double(p["width"]) ?? 1),
                         stations: stations(p),
-                        up: SIMD3(Float(u[0]), Float(u[1]), Float(-u[2])),
+                        up: SIMD3(Float(u[0]), Float(u[1]), Float(u[2])),
                         closed: d3Bool(p["closed"]) == true))
             case let s where FsceneRealizer.Context.facingShapes
                 .contains(s):
@@ -1786,7 +1797,7 @@ enum FsceneRealizer {
             out.reserveCapacity(list.count)
             for e in list {
                 guard let p = d3Vec3(e), p.count >= 3 else { return nil }
-                out.append(SIMD3(Float(p[0]), Float(p[1]), Float(-p[2])))
+                out.append(SIMD3(Float(p[0]), Float(p[1]), Float(p[2])))
             }
             return out
         }
@@ -4741,9 +4752,12 @@ enum FsceneRealizer {
                     radius: CGFloat(r), height: CGFloat(2 * h)))
             case "convexHull":
                 let value = m["vertices"] ?? m["points"]
+                let legacyLH = (d3Bool(m["legacyLeftHanded"]) == true)
+                    || formatVersion < 6
                 if let token = payloadToken(value),
                    let geometry = colliderGeometry(
-                        vertices: token, indices: nil, kind: kind) {
+                        vertices: token, indices: nil, kind: kind,
+                        mirrorZ: legacyLH) {
                     return SCNPhysicsShape(
                         geometry: geometry,
                         options: [.type: SCNPhysicsShape.ShapeType.convexHull])
@@ -4757,11 +4771,13 @@ enum FsceneRealizer {
             case "triMesh", "concaveMesh":
                 let vertexValue = m["vertices"]
                 let indexValue = m["indices"]
+                let legacyLH = (d3Bool(m["legacyLeftHanded"]) == true)
+                    || formatVersion < 6
                 if let vertexToken = payloadToken(vertexValue),
                    let indexToken = payloadToken(indexValue),
                    let geometry = colliderGeometry(
                         vertices: vertexToken, indices: indexToken,
-                        kind: kind) {
+                        kind: kind, mirrorZ: legacyLH) {
                     return SCNPhysicsShape(
                         geometry: geometry,
                         options: [.type:
@@ -4815,7 +4831,7 @@ enum FsceneRealizer {
         }
 
         func colliderGeometry(vertices token: String, indices: String?,
-                              kind: String) -> SCNGeometry? {
+                              kind: String, mirrorZ: Bool = false) -> SCNGeometry? {
             guard let key = D3Wire.localIdKey(token) else {
                 host.logOnce("shape.\(kind).vertices.id",
                     "collider '\(kind)': invalid vertices payload token; "
@@ -4835,7 +4851,8 @@ enum FsceneRealizer {
                 return nil
             }
             guard let positions = colliderPositions(
-                data, spec: spec, payloadKey: key, kind: kind) else {
+                data, spec: spec, payloadKey: key, kind: kind,
+                mirrorZ: mirrorZ) else {
                 return nil
             }
             let count = positions.count / 3
@@ -4849,7 +4866,8 @@ enum FsceneRealizer {
         }
 
         func colliderPositions(
-            _ data: Data, spec: PayloadSpec, payloadKey: UInt64, kind: String
+            _ data: Data, spec: PayloadSpec, payloadKey: UInt64, kind: String,
+            mirrorZ: Bool = false
         ) -> [Float]? {
             let layout = spec.layout ?? "unskinned"
             let stride: Int
@@ -4901,7 +4919,7 @@ enum FsceneRealizer {
                 positions.append(D3Wire.f32LE(data, offset))
                 positions.append(D3Wire.f32LE(data, offset + 4))
                 let z = D3Wire.f32LE(data, offset + 8)
-                positions.append(nativeSpace ? z : -z)
+                positions.append((nativeSpace || !mirrorZ) ? z : -z)
             }
             return positions
         }
@@ -5119,7 +5137,7 @@ enum FsceneRealizer {
             }
             if let a = d3Vec4(p["angularVelocity"]) {
                 body.angularVelocity = SCNVector4(
-                    Float(-a[0]), Float(-a[1]), Float(a[2]), Float(a[3]))
+                    Float(a[0]), Float(a[1]), Float(a[2]), Float(a[3]))
             }
             node.physicsBody = body
             // W23: a body rebuilt while a `collide:false` joint lives
@@ -5902,7 +5920,7 @@ enum FsceneRealizer {
                     sys.acceleration = SCNVector3(
                         sys.acceleration.x + Float(a[0]),
                         sys.acceleration.y + Float(a[1]),
-                        sys.acceleration.z - Float(a[2]))
+                        sys.acceleration.z + Float(a[2]))
                 }
             case "linearDrag":
                 sys.dampingFactor =
@@ -6227,13 +6245,13 @@ enum FsceneRealizer {
                     (d3Double(shape["angle"]) ?? 0.5) * deg)
             }
             sys.emittingDirection = SCNVector3(
-                Float(emitDir.x), Float(emitDir.y), Float(-emitDir.z))
+                Float(emitDir.x), Float(emitDir.y), Float(emitDir.z))
 
             // Constant acceleration: `gravity` plus every
             // acceleration module folds into sys.acceleration.
             if let g = d3Vec3(props["gravity"]), g.count == 3 {
                 sys.acceleration = SCNVector3(
-                    Float(g[0]), Float(g[1]), Float(-g[2]))
+                    Float(g[0]), Float(g[1]), Float(g[2]))
             }
 
             // Sprite render knobs.
@@ -6550,11 +6568,14 @@ enum FsceneRealizer {
                         d3Log("skin \(key): inverseBindMatrices has "
                             + "\(floats.count) floats; expected \(need)")
                     }
+                    let legacyLH = (def["legacyLeftHanded"] as? Bool == true)
+                        || formatVersion < 6
                     for j in 0..<jointKeys.count {
                         let b = j * 16
                         guard b + 16 <= floats.count else { break }
-                        ibms[j] = D3Wire.matrix(
-                            (0..<16).map { Double(floats[b + $0]) })
+                        let m = (0..<16).map { Double(floats[b + $0]) }
+                        ibms[j] = legacyLH ? D3Wire.mirrorMatrix(m)
+                                           : D3Wire.matrix(m)
                     }
                 } else {
                     awaiting = true
@@ -6650,13 +6671,15 @@ enum FsceneRealizer {
                     d3Log("animation \(key) channel \(index): invalid property domain \(kPid)")
                     continue
                 }
+                let legacyLH = def.legacyLeftHanded || formatVersion < 6
                 switch ch.kind {
                 case .translation:
                     ch.vec3 = (0..<min(times.count, vals.count / 3))
                         .map {
                             let b = $0 * 3
-                            return simd_float3(vals[b], vals[b + 1],
-                                               -vals[b + 2])
+                            return simd_float3(
+                                vals[b], vals[b + 1],
+                                legacyLH ? -vals[b + 2] : vals[b + 2])
                         }
                 case .scale:
                     ch.vec3 = (0..<min(times.count, vals.count / 3))
@@ -6672,7 +6695,8 @@ enum FsceneRealizer {
                             return simd_quatf(
                                 real: vals[b + 3],
                                 imag: simd_float3(
-                                    -vals[b], -vals[b + 1],
+                                    legacyLH ? -vals[b] : vals[b],
+                                    legacyLH ? -vals[b + 1] : vals[b + 1],
                                     vals[b + 2]))
                         }
                 case .materialBaseColor:
@@ -6963,6 +6987,8 @@ enum FsceneRealizer {
                     ? skyEnv?["sunLight"] as? [String: Any] : nil)
 
             var lighting: EnvPixels? = nil
+            let envMirrorZ = (envRes["environmentMirrorZ"] as? Bool == true)
+                || formatVersion < 6
             var skipLightingUpdate = false
             if hasSkyEnv, let skyEnv, let skyEnvSource, let skyEnvType {
                 let refresh = skyEnv["refresh"] as? String ?? "manual"
@@ -7001,7 +7027,9 @@ enum FsceneRealizer {
                     default:
                         raw = nil
                     }
-                    lighting = raw.map { mirroredRotated($0, rotationY) }
+                    lighting = raw.map {
+                        mirroredRotated($0, rotationY, mirrorZ: envMirrorZ)
+                    }
                     host.envLightingPixels = lighting
                     host.skyEnvBakedSig = sig
                     host.skyEnvLastBakeTime = now
@@ -7036,7 +7064,9 @@ enum FsceneRealizer {
                 // clipped above 1 and lost the dark end below it. A float
                 // source brighter than 1 is divided down to fit and the
                 // divisor goes into the intensity as well.
-                lighting = envPixels.map { mirroredRotated($0, rotationY) }
+                lighting = envPixels.map {
+                    mirroredRotated($0, rotationY, mirrorZ: envMirrorZ)
+                }
                 host.envLightingPixels = lighting
             }
 
@@ -7075,11 +7105,10 @@ enum FsceneRealizer {
                 scene.background.contents =
                     background.flatMap(envContents)
             case "gradient":
-                // The sky is its own source — env intensity/rotation
-                // don't reach it, but the z-mirror does (world space).
                 let background = linearPixels(
                     mirroredRotated(gradientEquirectPixels(source ?? [:]),
-                                    0), scale: skyIntensity)
+                                    0, mirrorZ: envMirrorZ),
+                    scale: skyIntensity)
                 scene.background.contents = envContents(background)
             case "physical":
                 let background = linearPixels(
@@ -7087,7 +7116,7 @@ enum FsceneRealizer {
                         physicalEquirectPixels(
                             source ?? [:], width: 256, height: 128,
                             conserveSunEnergy: false),
-                        0),
+                        0, mirrorZ: envMirrorZ),
                     scale: skyIntensity)
                 scene.background.contents = envContents(background)
             case "fmat":
@@ -7580,10 +7609,9 @@ enum FsceneRealizer {
             }
 
             // SceneKit directional lights shine along the node's local -Z,
-            // so local +Z points toward the sun in SceneKit space:
-            // zAxis = (sunX, sunY, -sunZ).
+            // so local +Z points toward the sun in right-handed SceneKit space:
             let zAxis = simd_normalize(
-                simd_float3(Float(sunX), Float(sunY), Float(-sunZ)))
+                simd_float3(Float(sunX), Float(sunY), Float(sunZ)))
             let refUp = abs(zAxis.y) < 0.99
                 ? simd_float3(0, 1, 0) : simd_float3(1, 0, 0)
             let right = simd_normalize(simd_cross(refUp, zAxis))
@@ -8046,7 +8074,8 @@ enum FsceneRealizer {
         /// transform moves content toward +longitude by θ — so output
         /// column x reads source column `w−1−x−shift` with
         /// `shift = round(θ·w/2π)`.
-        func mirroredRotated(_ env: EnvPixels, _ rotationY: Double)
+        func mirroredRotated(_ env: EnvPixels, _ rotationY: Double,
+                             mirrorZ: Bool = false)
             -> EnvPixels
         {
             let bpp = env.isFloat ? 16 : 4
@@ -8063,7 +8092,9 @@ enum FsceneRealizer {
                     else { return }
                     for y in 0..<h {
                         for x in 0..<w {
-                            let sx = ((w - 1 - x - s) % w + w) % w
+                            let sx = mirrorZ
+                                ? ((w - 1 - x - s) % w + w) % w
+                                : ((x + s) % w + w) % w
                             let so = (y * w + sx) * bpp
                             let dOff = (y * w + x) * bpp
                             for k in 0..<bpp {

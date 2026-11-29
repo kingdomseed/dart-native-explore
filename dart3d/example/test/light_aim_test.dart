@@ -11,21 +11,21 @@ import 'package:vector_math/vector_math.dart';
 /// wire semantics and must not be used to check light aims.
 void main() {
   void expectTravels(Vector3 dir) {
-    final travel = aimAlong(dir).asRotationMatrix() * Vector3(0, 0, 1);
+    final travel = aimAlong(dir).asRotationMatrix() * Vector3(0, 0, -1);
     final want = dir.normalized();
     expect(travel.x, closeTo(want.x, 1e-5), reason: '$dir');
     expect(travel.y, closeTo(want.y, 1e-5), reason: '$dir');
     expect(travel.z, closeTo(want.z, 1e-5), reason: '$dir');
   }
 
-  test('aimAlong points node-local +Z along the travel direction', () {
+  test('aimAlong points node-local -Z along the travel direction', () {
     for (final d in [
       Vector3(0, -1, 0),
-      Vector3(-0.28, -1.0, -0.22),
-      Vector3(0.152, -0.507, 0.848),
-      Vector3(0.3, -0.8, 0.5),
+      Vector3(-0.28, -1.0, 0.22),
+      Vector3(0.152, -0.507, -0.848),
+      Vector3(0.3, -0.8, -0.5),
       Vector3(1, 0, 0),
-      Vector3(0, 0, -1),
+      Vector3(0, 0, 1),
     ]) {
       expectTravels(d);
     }
@@ -33,30 +33,30 @@ void main() {
 
   test('example key lights all travel downward', () {
     for (final d in [
-      Vector3(-0.28, -1.0, -0.22), // dice table
-      Vector3(0.152, -0.507, 0.848), // cube / imported / feature
-      Vector3(0.3, -0.8, 0.5), // showcase
+      Vector3(0.55, -1.0, 0.62), // dice table
+      Vector3(0.152, -0.507, -0.848), // cube / imported / feature
+      Vector3(0.3, -0.8, -0.5), // showcase
     ]) {
       expect(
-        (aimAlong(d).asRotationMatrix() * Vector3(0, 0, 1)).y,
+        (aimAlong(d).asRotationMatrix() * Vector3(0, 0, -1)).y,
         lessThan(-0.4),
       );
     }
   });
 
   test('example keys travel with the camera (front-lit, not back-lit)', () {
-    // Cameras look along their +Z too: the cube/imported/feature
-    // cameras sit at −Z pitched about X; the showcase camera looks
+    // Cameras look along their −Z too: the cube/imported/feature
+    // cameras sit at +Z pitched about X (−0.5); the showcase camera looks
     // along −cameraDir.
     final pitchedFwd =
-        Quaternion.axisAngle(Vector3(1, 0, 0), 0.5).asRotationMatrix() *
-        Vector3(0, 0, 1);
-    final showcaseFwd = -(Vector3(-0.52, 0.36, -0.77)..normalize());
+        Quaternion.axisAngle(Vector3(1, 0, 0), -0.5).asRotationMatrix() *
+        Vector3(0, 0, -1);
+    final showcaseFwd = -(Vector3(-0.52, 0.36, 0.77)..normalize());
     for (final (key, fwd) in [
-      (Vector3(0.152, -0.507, 0.848), pitchedFwd),
-      (Vector3(0.3, -0.8, 0.5), showcaseFwd),
+      (Vector3(0.152, -0.507, -0.848), pitchedFwd),
+      (Vector3(0.3, -0.8, -0.5), showcaseFwd),
     ]) {
-      final travel = aimAlong(key).asRotationMatrix() * Vector3(0, 0, 1);
+      final travel = aimAlong(key).asRotationMatrix() * Vector3(0, 0, -1);
       expect(travel.dot(fwd), greaterThan(0.3), reason: '$key');
     }
   });

@@ -1191,9 +1191,9 @@ final class FeatureScene {
     doc.createNode(
       name: 'camera',
       transform: TrsTransform(
-        translation: Vector3(0, 3.4, -6.5),
+        translation: Vector3(0, 3.4, 6.5),
         // Pitch down ~28° to frame the whole matrix, not just the die.
-        rotation: Quaternion.axisAngle(Vector3(1, 0, 0), 0.5),
+        rotation: Quaternion.axisAngle(Vector3(1, 0, 0), -0.5),
       ),
       components: [
         ComponentSpec(
@@ -1213,8 +1213,8 @@ final class FeatureScene {
     doc.createNode(
       name: 'key',
       transform: TrsTransform(
-        // Travels down and away from the camera (upstream +Z travel).
-        rotation: aimAlong(Vector3(0.152, -0.507, 0.848)),
+        // Travels down and away from the camera (−Z travel).
+        rotation: aimAlong(Vector3(0.152, -0.507, -0.848)),
       ),
       components: [
         ComponentSpec(
@@ -1236,7 +1236,7 @@ final class FeatureScene {
 
     doc.createNode(
       name: 'fill',
-      transform: TrsTransform(translation: Vector3(-2, 2, -1)),
+      transform: TrsTransform(translation: Vector3(-2, 2, 1)),
       components: [
         ComponentSpec(
           'pointLight',

@@ -166,12 +166,12 @@ void main() {
     final hit = raycastDocument(scene.doc, _centerRay());
 
     expect(hit, isNotNull);
-    expect(hit!.distance, closeTo(1.0, 1e-5));
+    expect(hit!.distance, closeTo(3.0, 1e-5));
     final hitNormal = hit.worldNormal;
     expect(hitNormal, isNotNull);
     expect(hitNormal!.x, closeTo(0.6655689864, 1e-5));
     expect(hitNormal.y, closeTo(-0.0970459910, 1e-5));
-    expect(hitNormal.z, closeTo(-0.74, 1e-5));
+    expect(hitNormal.z, closeTo(0.74, 1e-5));
   });
 
   for (final (label, jointIndex) in <(String, double)>[

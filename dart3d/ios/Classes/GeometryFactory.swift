@@ -420,7 +420,7 @@ enum GeometryFactory {
         let t0 = SIMD3<Float>(-hx, size.y, hz)
         let t1 = SIMD3<Float>(hx, size.y, hz)
         let slopeNormal = simd_normalize(SIMD3(0, size.z, -size.y))
-        var b = ProcBuilder(reflectZ: true)
+        var b = ProcBuilder(reflectZ: false)
 
         func quad(_ a: SIMD3<Float>, _ bv: SIMD3<Float>,
                   _ c: SIMD3<Float>, _ d: SIMD3<Float>,
@@ -449,7 +449,7 @@ enum GeometryFactory {
     static func ring(
         innerRadius: Float, outerRadius: Float, segments: Int
     ) -> MeshParts {
-        var b = ProcBuilder(reflectZ: true)
+        var b = ProcBuilder(reflectZ: false)
         let n = SIMD3<Float>(0, 1, 0)
         for s in 0...segments {
             let theta = Float(2 * Double.pi * Double(s) / Double(segments))
@@ -957,13 +957,12 @@ enum GeometryFactory {
         _ points: [SIMD3<Float>], profile: [SIMD2<Float>],
         stations: Int, caps: Bool
     ) -> MeshParts {
-        let documentPoints = points.map { SIMD3<Float>($0.x, $0.y, -$0.z) }
-        let path = catmullRomPath(documentPoints, closed: false)
+        let path = catmullRomPath(points, closed: false)
         let frames = path.evenlySpacedFrames(stations)
         let length = path.length
         let clockwise = profileSignedArea(profile) < 0
         let normals = profileNormals(profile)
-        var b = ProcBuilder(reflectZ: true)
+        var b = ProcBuilder(reflectZ: false)
         var ringBases = [Int]()
         for i in 0..<stations {
             let frame = frames[i]

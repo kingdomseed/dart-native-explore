@@ -84,7 +84,7 @@ void main() {
         // (The instanced logo's transform composes to a matrix.)
         final world =
             t.toMatrix4() * doc.nodes[die.logo]!.transform.toMatrix4();
-        final front = world.rotated3(Vector3(0, 0, -1))..normalize();
+        final front = world.rotated3(Vector3(0, 0, 1))..normalize();
         expect(front.y, closeTo(1, 1e-4), reason: die.label);
         // Centred in the die (the prefab root's lift must not leak in).
         expect(
@@ -223,9 +223,9 @@ void main() {
         mat.properties['emissiveTexture'],
         mat.properties['baseColorTexture'],
       );
-      // Authored face-on framing from the reading (−Z) side, with
+      // Authored face-on framing from the reading (+Z) side, with
       // breathing room over the bounds radius.
-      expect(scene.cameraDir.z, lessThan(-0.9));
+      expect(scene.cameraDir.z, greaterThan(0.9));
       expect(scene.frameRadius, greaterThan(1.3));
       // Dramatic stage: bloom on, dark gradient sky, pink + cyan rims.
       final env =

@@ -10,6 +10,7 @@ final class Dart3dAnimationSpec extends AnimationSpec {
   Dart3dAnimationSpec(
     super.id, {
     super.name = '',
+    super.legacyLeftHanded = false,
     List<AnimationChannelSpec>? channels,
     List<D3PropertyChannelSpec>? propertyChannels,
   }) : propertyChannels = List.unmodifiable(propertyChannels ?? const []),

@@ -159,11 +159,9 @@ void addDnLogoLights(
   required Vector3 cameraDir,
   DnLogoStage stage = DnLogoStage.showcase,
 }) {
-  // Horizontal toward-camera axis and screen-right in world space
-  // (verified on device: the rig's handedness follows the importer's
-  // mirrored Z, so screen-right is toCam × up, not up × toCam).
+  // Horizontal toward-camera axis and screen-right in right-handed world space.
   final toCam = Vector3(cameraDir.x, 0, cameraDir.z)..normalize();
-  final right = toCam.cross(Vector3(0, 1, 0))..normalize();
+  final right = Vector3(0, 1, 0).cross(toCam)..normalize();
   final up = Vector3(0, 1, 0);
 
   void directional(
