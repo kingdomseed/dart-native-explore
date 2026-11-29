@@ -24,13 +24,15 @@ import 'package:vector_math/vector_math.dart';
 import 'dn_logo_stage.dart';
 import 'light_aim.dart';
 
-/// One showcase entry: the cycler label, its bundle key, and the
-/// capability line shown under it.
+/// One showcase entry: the stable [label] key, its bundle key, human
+/// [title] / [category] for the Explorer UI, and a short capability note.
 final class ShowcaseItem {
   const ShowcaseItem(
     this.label,
     this.assetKey,
     this.note, {
+    this.title,
+    this.category = 'Scenes',
     this.cameraDir,
     this.stage,
     this.frameMargin = 1.0,
@@ -39,6 +41,11 @@ final class ShowcaseItem {
   final String label;
   final String assetKey;
   final String note;
+  final String? title;
+  final String category;
+
+  /// Human-readable name shown in the Explorer UI.
+  String get displayTitle => title ?? label;
 
   /// Direction from the framed center toward the camera (normalized on
   /// use). Null keeps the loader's 3/4 model-viewer angle.
@@ -54,85 +61,113 @@ final class ShowcaseItem {
   final double frameMargin;
 }
 
-/// The upstream corpus bundled under `assets/showcase/` plus the dice
-/// set (which keep their physics-ground load path — they roll). The
-/// DartNative logo leads: it's the demo centerpiece (P4; built by
-/// `tool/dn_logo/build.sh` from the logo SVG).
+/// The upstream corpus bundled under `assets/showcase/` plus procedural
+/// capability scenes.
 const showcaseItems = [
   ShowcaseItem(
     'dartnative_logo',
     'assets/showcase/dn_logo.fsceneb',
-    'swept brush stroke · baked gradient + AO · 1 animation',
-    // Face-on from the glyph's reading side (+Z), a touch above.
+    'Swept 3D brush stroke · baked gradient + AO · bloom',
+    title: 'DartNative 3D Logo',
+    category: 'Showcase & Models',
     cameraDir: (-0.24, 0.2, 1.0),
     stage: DnLogoStage.showcase,
-    // Whole glyph plus margin through the spin and bob.
     frameMargin: 1.1,
   ),
   ShowcaseItem(
     'dash',
     'assets/showcase/dash.fsceneb',
-    'skinned · 35 joints · 9 animations · 2 textures',
+    'Skinned character · 35 joints · 9 animations',
+    title: 'Dash Character',
+    category: 'Showcase & Models',
   ),
   ShowcaseItem(
     'fcar',
     'assets/showcase/fcar.fsceneb',
-    '17 meshes · 39 geometries · 11 materials',
+    '17 meshes · 39 geometries · 11 PBR materials',
+    title: 'Sports Car',
+    category: 'Showcase & Models',
   ),
   ShowcaseItem(
     'triangles',
     'assets/showcase/two_triangles.fsceneb',
-    'minimal skinning · 2 animations',
+    'Minimal skeletal skinning · 2 animation clips',
+    title: 'Skinned Triangles',
+    category: 'Showcase & Models',
   ),
   ShowcaseItem(
     'prefabs',
     'assets/showcase/prefab_demo.fscene',
-    'upstream prefab instances (composeScene)',
+    'Scene composition with reusable prefab instances',
+    title: 'Prefab Composition',
+    category: 'Showcase & Models',
   ),
-  ShowcaseItem('cube', 'assets/showcase/cube.fscene', 'upstream .fscene'),
+  ShowcaseItem(
+    'cube',
+    'assets/showcase/cube.fscene',
+    'Minimal right-handed .fscene unit cube',
+    title: 'Unit Cube',
+    category: 'Showcase & Models',
+  ),
   ShowcaseItem(
     'playground',
     'assets/showcase/playground.fscene',
-    'upstream .fscene',
+    'Multi-primitive .fscene playground',
+    title: 'Playground Scene',
+    category: 'Showcase & Models',
   ),
   ShowcaseItem(
     'materials',
     kBuiltinMaterialsKey,
-    'W21 lanes: alpha blend/mask · second UV set',
+    'Alpha blend & mask · dual UV sets · clearcoat PBR',
+    title: 'PBR Materials & Alpha',
+    category: 'Materials & Sky',
   ),
   ShowcaseItem(
     'glb',
     'assets/showcase/cube.glb',
-    'W29 runtime glTF import · embedded PNG + light',
+    'Runtime glTF 2.0 import · embedded PNG + light',
+    title: 'glTF Runtime Import',
+    category: 'Showcase & Models',
   ),
   ShowcaseItem(
     'roundtrip',
     kBuiltinDocRoundtripKey,
-    'W29: build → .fscene → re-realize',
+    'Live SceneDocument → .fscene → re-realize',
+    title: 'Document Round-Trip',
+    category: 'Materials & Sky',
   ),
   ShowcaseItem(
     'w26',
     kBuiltinGeometryKey,
-    'W26: 13 shapes · paths/lines · 1000 instances one draw',
+    '13 procedural shapes · paths & lines · 1,000 instances',
+    title: 'Procedural Shapes & 1k Instances',
+    category: 'Geometry, Cameras & Physics',
   ),
   ShowcaseItem(
     'u1',
     kBuiltinU1Key,
-    'U1: orbit/fly/follow cameras · 5-target BVH picking',
+    'Orbit / fly / follow cameras · tap-to-pick BVH raycast',
+    title: 'Cameras & BVH Picking',
+    category: 'Geometry, Cameras & Physics',
     cameraDir: (0.0, 0.28, 1.0),
     frameMargin: 1.15,
   ),
   ShowcaseItem(
     'w17',
     kBuiltinW17SkyKey,
-    'W17: Rayleigh/Mie physical sky · skyEnvironment IBL · sunLight',
+    'Rayleigh/Mie physical sky · sky IBL · directional sun',
+    title: 'Physical Sky & Sun',
+    category: 'Materials & Sky',
     cameraDir: (0.0, 0.10, 1.0),
     frameMargin: 1.15,
   ),
   ShowcaseItem(
     'w19',
     kBuiltinW19CharacterKey,
-    'W19: characterController · autostep · slope slide · dynamic push',
+    'Character controller · auto-step · slope slide · push',
+    title: 'Character Controller Physics',
+    category: 'Geometry, Cameras & Physics',
     cameraDir: (0.0, 0.25, 1.0),
     frameMargin: 1.15,
   ),

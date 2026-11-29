@@ -1,84 +1,57 @@
-// The app shell's routing (`app_route.dart`): the hero leads to Dice
-// and Showcase and back leads home; the harness and the reel are
-// reachable only through the DART3D_SCENE boot define.
+// The app shell's 3-tab routing (`app_route.dart`): boot defines and
+// direct switching between Home, Dice, and Explorer.
 
 import 'package:dart3d_example/app_route.dart';
 import 'package:test/test.dart';
 
 void main() {
   group('boot', () {
-    test('no define boots the hero', () {
-      expect(AppRoute.boot().screen, AppScreen.hero);
-      expect(AppRoute.boot(scene: 'hero').screen, AppScreen.hero);
-      expect(AppRoute.boot(scene: 'bogus').screen, AppScreen.hero);
+    test('empty, home, hero, or unknown scene boots home', () {
+      expect(AppRoute.boot().screen, AppScreen.home);
+      expect(AppRoute.boot(scene: 'home').screen, AppScreen.home);
+      expect(AppRoute.boot(scene: 'hero').screen, AppScreen.home);
+      expect(AppRoute.boot(scene: 'bogus').screen, AppScreen.home);
+      expect(AppRoute.boot().tabIndex, 0);
     });
 
-    test('DART3D_SCENE picks the screen', () {
+    test('DART3D_SCENE picks the active tab', () {
       expect(AppRoute.boot(scene: 'dice').screen, AppScreen.dice);
-      expect(AppRoute.boot(scene: 'showcase').screen, AppScreen.showcase);
-      expect(AppRoute.boot(scene: 'gallery').screen, AppScreen.showcase);
-      expect(AppRoute.boot(scene: 'harness').screen, AppScreen.harness);
-      expect(AppRoute.boot(scene: 'reel').screen, AppScreen.reel);
-      expect(
-        AppRoute.boot(scene: 'lookref').screen,
-        AppScreen.lookReference,
-      );
+      expect(AppRoute.boot(scene: 'dice').tabIndex, 1);
+      expect(AppRoute.boot(scene: 'explorer').screen, AppScreen.explorer);
+      expect(AppRoute.boot(scene: 'showcase').screen, AppScreen.explorer);
+      expect(AppRoute.boot(scene: 'gallery').screen, AppScreen.explorer);
+      expect(AppRoute.boot(scene: 'explorer').tabIndex, 2);
     });
 
-    test('DART3D_MODEL boots the showcase whatever the scene', () {
+    test('DART3D_MODEL boots explorer regardless of scene', () {
       expect(
-        AppRoute.boot(scene: 'harness', model: 'dash').screen,
-        AppScreen.showcase,
+        AppRoute.boot(scene: 'dice', model: 'dash').screen,
+        AppScreen.explorer,
       );
     });
   });
 
-  group('navigation', () {
-    test('hero → dice → back returns to the hero', () {
+  group('tab selection', () {
+    test('select switches freely between all three tabs', () {
       final route = AppRoute.boot();
-      expect(route.canGoBack, isFalse);
-      expect(route.open(AppScreen.dice), isTrue);
+      expect(route.select(AppScreen.dice), isTrue);
       expect(route.screen, AppScreen.dice);
-      expect(route.canGoBack, isTrue);
-      expect(route.back(), isTrue);
-      expect(route.screen, AppScreen.hero);
+      expect(route.select(AppScreen.explorer), isTrue);
+      expect(route.screen, AppScreen.explorer);
+      expect(route.select(AppScreen.home), isTrue);
+      expect(route.screen, AppScreen.home);
     });
 
-    test('hero → showcase → back returns to the hero', () {
+    test('selectIndex validates bounds and updates tabIndex', () {
       final route = AppRoute.boot();
-      expect(route.open(AppScreen.showcase), isTrue);
-      expect(route.screen, AppScreen.showcase);
-      expect(route.back(), isTrue);
-      expect(route.screen, AppScreen.hero);
-    });
-
-    test('back from a booted dice screen still lands on the hero', () {
-      final route = AppRoute.boot(scene: 'dice');
-      expect(route.back(), isTrue);
-      expect(route.screen, AppScreen.hero);
-    });
-
-    test('the hero cannot open the harness or the reel', () {
-      final route = AppRoute.boot();
-      expect(route.open(AppScreen.harness), isFalse);
-      expect(route.open(AppScreen.reel), isFalse);
-      expect(route.screen, AppScreen.hero);
-    });
-
-    test('dice and showcase do not open each other', () {
-      final route = AppRoute.boot(scene: 'dice');
-      expect(route.open(AppScreen.showcase), isFalse);
+      expect(route.selectIndex(1), isTrue);
       expect(route.screen, AppScreen.dice);
-    });
-
-    test('the define-only screens and the hero have no back', () {
-      for (final scene in ['harness', 'reel', 'hero']) {
-        final route = AppRoute.boot(scene: scene);
-        final before = route.screen;
-        expect(route.canGoBack, isFalse, reason: scene);
-        expect(route.back(), isFalse, reason: scene);
-        expect(route.screen, before, reason: scene);
-      }
+      expect(route.tabIndex, 1);
+      expect(route.selectIndex(2), isTrue);
+      expect(route.screen, AppScreen.explorer);
+      expect(route.selectIndex(-1), isFalse);
+      expect(route.selectIndex(3), isFalse);
+      expect(route.screen, AppScreen.explorer);
     });
   });
 }

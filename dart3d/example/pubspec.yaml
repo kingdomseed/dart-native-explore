@@ -13,6 +13,12 @@ dependencies:
   dartnative_ios: ^1.0.0
   dartnative_android: ^1.0.0
   vector_math: ^2.1.4
+  # Pinned to v8.3.0 (`sdk: ^3.8.0`): v9.0.0 requires Dart ^3.13.0 while
+  # DartNative 1.10.0 bundles Dart 3.12.0-192.0.dev.
+  mythic_dice_parser:
+    git:
+      url: https://github.com/Jason-Holt-Digital/mythic-dice-parser.git
+      ref: 442eb38a2880e9334d6ca3da04a337a68d7a1c42
   dart3d:
     path: ../
   # Skia GPU canvas: SkSL runtime shaders and rich shaped text. Adds about

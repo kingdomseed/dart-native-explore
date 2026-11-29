@@ -111,6 +111,22 @@ packages:
       relative: true
     source: path
     version: "1.0.0"
+  equatable:
+    dependency: transitive
+    description:
+      name: equatable
+      sha256: "3bce007a596ff8b3119c45d68aaef631272537c03d30e5d4534dd24bf4c5eaa2"
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.1.0"
+  fast_immutable_collections:
+    dependency: transitive
+    description:
+      name: fast_immutable_collections
+      sha256: "3f791151fe63e27beffdba12835db33c60031e324351f683879ebe18d1b10588"
+      url: "https://pub.dev"
+    source: hosted
+    version: "11.2.1"
   ffi:
     dependency: "direct main"
     description:
@@ -231,6 +247,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.1.0"
+  mythic_dice_parser:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: "442eb38a2880e9334d6ca3da04a337a68d7a1c42"
+      resolved-ref: "442eb38a2880e9334d6ca3da04a337a68d7a1c42"
+      url: "https://github.com/Jason-Holt-Digital/mythic-dice-parser.git"
+    source: git
+    version: "8.3.0"
   node_preamble:
     dependency: transitive
     description:

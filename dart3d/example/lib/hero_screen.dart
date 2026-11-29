@@ -1,13 +1,6 @@
-/// The launch hero (P4): the 3D DartNative logo on a dark stage,
-/// orbiting slowly and breathing its own gradient glow, under a short
-/// headline, three value props, and the way into the Dice and Showcase
-/// screens. Spec: docs/design/hero-scene-brief.md (operator
-/// overrides: full 360° orbit, glow from the logo itself, zoomed out).
-///
-/// Motion is Dart-driven: one ticker writes the orbit pivot's rotation
-/// every frame (one `setNodeTransforms`), and re-sends the glow
-/// material at ≤ [_glowHz] (10 Hz) with a new emissive factor. Costs are logged
-/// with `--dart-define=DART3D_HERO_PERF=1` (`dart3d: hero perf …`).
+/// The Home hero tab: the spinning 3D DartNative logo on a dark stage,
+/// orbiting slowly and breathing its own gradient glow, with touch-drag
+/// orbit and direct buttons into the Mythic Dice roller and 3D Explorer.
 library;
 
 import 'dart:io';
@@ -22,7 +15,6 @@ import 'dn_logo_stage.dart';
 import 'hero_motion.dart';
 import 'hero_scene.dart';
 
-// Site tokens (dartnative.com CSS, converted — brief §1.1).
 const _bg = Color(0xFF090E12);
 const _text = Color(0xFFEFF2F5);
 const _text2 = Color(0xFFB2B8BF);
@@ -30,7 +22,6 @@ const _muted = Color(0xFF757B81);
 const _accent = Color(0xFFA1EA5A);
 const _accentInk = Color(0xFF121F05);
 
-/// The site's brand gradient (`--brand-grad`), for the hairline.
 const _brandGradient = LinearGradient(
   colors: [
     Color(0xFFFA60A6),
@@ -42,9 +33,7 @@ const _brandGradient = LinearGradient(
   stops: [0, 0.26, 0.48, 0.72, 1],
 );
 
-/// The site's entrance curve (`cubic-bezier(0.16, 1, 0.3, 1)`, see
-/// [heroEase]) over the [begin]–[end] slice of the parent clock —
-/// DartNative has no `Interval`/`Cubic`, so this is both.
+/// Staggered entrance curve over the [begin]–[end] slice of the entrance clock.
 class _ExpoOutInterval extends Curve {
   const _ExpoOutInterval(this.begin, this.end);
   final double begin;
@@ -55,54 +44,25 @@ class _ExpoOutInterval extends Curve {
       heroEase(((t - begin) / (end - begin)).clamp(0.0, 1.0));
 }
 
-/// The glow re-send rate cap (`DART3D_HERO_PULSE_HZ`; 0 = no breath).
-/// 10 Hz: each re-send rebuilds the material instance natively, and on
-/// the A142 (Vulkan, 90 Hz panel) 20 Hz cost ~4 fps on average where
-/// 10 Hz is indistinguishable from no pulse — while a 4.8 s breath
-/// moves ≤ 0.02 emissive per 100 ms step, below what the eye can see
-/// (numbers in the P4 hero PR).
-final double _glowHz = double.tryParse(
-      const String.fromEnvironment('DART3D_HERO_PULSE_HZ'),
-    ) ??
-    10;
+/// 10 Hz glow update cap: keeps material re-sends lightweight while the
+/// 4.8 s breath stays smooth.
+const double _kGlowHz = 10.0;
 
-/// Pins the emissive factor (no breath) — for still evidence.
-final double? _pinnedGlow = double.tryParse(
-  const String.fromEnvironment('DART3D_HERO_GLOW'),
-);
-
-/// Parks the orbit at this yaw in degrees (no drift; the bob and a
-/// drag still run) — for same-angle evidence, e.g. breath min vs max.
-final double? _pinnedYawDeg = double.tryParse(
-  const String.fromEnvironment('DART3D_HERO_YAW'),
-);
-
-const _perf = bool.fromEnvironment('DART3D_HERO_PERF') ||
-    String.fromEnvironment('DART3D_HERO_PERF') == '1';
-
-/// The launch screen. [onOpen] enters [AppScreen.dice] ("Roll the
-/// dice") or [AppScreen.showcase].
+/// The Home tab. [onOpen] switches directly to [AppScreen.dice] or
+/// [AppScreen.explorer].
 class HeroScreen extends StatefulWidget {
   const HeroScreen({super.key, required this.onOpen, this.quality});
 
   final void Function(AppScreen screen) onOpen;
-
-  /// The `DART3D_QUALITY` boot tier — null runs the widget defaults.
   final SceneQuality? quality;
 
   @override
   State<HeroScreen> createState() => _HeroScreenState();
 }
 
-class _HeroScreenState extends State<HeroScreen>
-    with TickerProviderStateMixin {
+class _HeroScreenState extends State<HeroScreen> with TickerProviderStateMixin {
   final _controller = SceneController();
-  final _orbit = _pinnedYawDeg == null
-      ? HeroOrbit()
-      : HeroOrbit(
-          revolutionSeconds: double.infinity,
-          initialYaw: _pinnedYawDeg! * pi / 180,
-        );
+  final _orbit = HeroOrbit();
   static const _stage = DnLogoStage.hero;
   late final AnimationController _entrance = AnimationController(
     vsync: this,
@@ -112,25 +72,15 @@ class _HeroScreenState extends State<HeroScreen>
 
   HeroScene? _scene;
   bool _loaded = false;
-
-  /// The 3D logo failed to load — the copy and the way into the other
-  /// screens still show, over a short note in the stage.
   bool _failed = false;
-
-  /// The aspect the camera is currently framed for.
   double _framedAspect = 0;
   Duration _lastTick = Duration.zero;
   double _lastGlowAt = -1;
   double _lastGlow = -1;
   bool _entranceScaleDone = false;
 
-  /// One-finger drag bookkeeping — DartNative's iOS scale recognizer
-  /// claims one-finger drags too (see showcase_scene.dart, #27), so
-  /// both streams feed the orbit and the first to deliver owns it.
   _DragSource? _dragOwner;
   final _focal = HeroFocalTracker();
-
-  final _perfStats = _HeroPerf();
 
   @override
   void didChangeDependencies() {
@@ -140,8 +90,6 @@ class _HeroScreenState extends State<HeroScreen>
     final aspect = size.width / size.height;
     if (!_loaded) {
       _loaded = true;
-      // The copy and the way into the other screens rise in whether or
-      // not the 3D stage loads.
       _entrance.forward();
       _load(aspect);
     } else if ((aspect - _framedAspect).abs() > 0.01) {
@@ -165,7 +113,6 @@ class _HeroScreenState extends State<HeroScreen>
     }
     _scene = scene;
     _framedAspect = aspect;
-    // The logo blooms in from no glow and 0.965 scale (brief §3.6).
     heroGlowOps(scene.document, scene.glowMaterials, 0);
     scene.document.nodes[scene.pivot]?.transform = TrsTransform(
       translation: scene.center.clone(),
@@ -177,8 +124,6 @@ class _HeroScreenState extends State<HeroScreen>
     _ticker.start();
   }
 
-  /// Re-aims the camera for a new viewport aspect (rotation, split
-  /// screen, window resize) — one camera transform, no reload.
   void _reframe(double aspect) {
     final scene = _scene;
     if (scene == null) return;
@@ -187,9 +132,6 @@ class _HeroScreenState extends State<HeroScreen>
     _controller.setNodeTransforms([
       NodeTransform(scene.camera, translation: pose.$1, rotation: pose.$2),
     ]);
-    final mq = MediaQuery.of(context);
-    dnLog('dart3d: hero — reframed for aspect ${aspect.toStringAsFixed(3)} '
-        '(size ${mq.size} padding ${mq.padding} viewPadding ${mq.viewPadding})');
   }
 
   void _onTick(Duration elapsed) {
@@ -198,19 +140,13 @@ class _HeroScreenState extends State<HeroScreen>
     final dt = (elapsed - _lastTick).inMicroseconds / 1e6;
     _lastTick = elapsed;
     final t = elapsed.inMicroseconds / 1e6;
-    // A stalled frame (backgrounding, a GC) shouldn't jump the orbit.
     _orbit.tick(dt.clamp(0.0, 0.1));
 
-    // Entrance bloom: the logo grows 0.965 → 1.0 over the first second.
-    // The camera and rig are the pivot's children, so the pivot scales
-    // by the inverse — the boom lengthens by 1/s and the logo reads s×
-    // as large (the lights' directions are unchanged by a uniform scale).
     Vector3? scale;
     if (!_entranceScaleDone) {
       scale = Vector3.all(1 / heroEntranceScale(t));
       if (t >= 1.0) _entranceScaleDone = true;
     }
-    final sw = Stopwatch()..start();
     _controller.setNodeTransforms([
       NodeTransform(
         scene.pivot,
@@ -218,37 +154,19 @@ class _HeroScreenState extends State<HeroScreen>
         scale: scale,
       ),
     ]);
-    final transformUs = sw.elapsedMicroseconds;
 
-    int? glowUs;
-    // With the breath off (`DART3D_HERO_PULSE_HZ=0`) or pinned
-    // (`DART3D_HERO_GLOW`), the entrance ramp still runs at 10 Hz and
-    // then holds a static glow — no re-sends once it settles.
-    final glow = heroGlowAt(
-      t,
-      low: _stage.emissiveGlow,
-      pinned: _pinnedGlow,
-      breathing: _glowHz > 0,
-    );
-    final hz = _glowHz > 0 ? _glowHz : 10.0;
+    final glow = heroGlowAt(t, low: _stage.emissiveGlow, breathing: true);
     if ((glow - _lastGlow).abs() > 0.004 &&
-        t - _lastGlowAt >= 1 / hz - 0.002) {
-      sw.reset();
+        t - _lastGlowAt >= 1 / _kGlowHz - 0.002) {
       _controller.applyCommands(
-        heroGlowOps(_controller.document ?? scene.document,
-            scene.glowMaterials, glow),
+        heroGlowOps(
+          _controller.document ?? scene.document,
+          scene.glowMaterials,
+          glow,
+        ),
       );
-      glowUs = sw.elapsedMicroseconds;
       _lastGlowAt = t;
       _lastGlow = glow;
-    }
-    if (_perf) {
-      _perfStats.add(dt, transformUs, glowUs);
-      if (_perfStats.seconds >= 5) {
-        dnLog('dart3d: hero perf ${Platform.operatingSystem} '
-            'pulse ${_glowHz}Hz — ${_perfStats.report()}');
-        _perfStats.reset();
-      }
     }
   }
 
@@ -272,8 +190,6 @@ class _HeroScreenState extends State<HeroScreen>
     super.dispose();
   }
 
-  /// A staggered rise-in (26 px + fade, 850 ms) starting at [startMs]
-  /// on the entrance clock.
   Widget _rise(int startMs, Widget child) {
     const total = 1600.0;
     final anim = CurvedAnimation(
@@ -285,8 +201,6 @@ class _HeroScreenState extends State<HeroScreen>
     );
     return AnimatedBuilder(
       animation: anim,
-      // Controls only take input once they're visibly in — an Opacity
-      // at 0 still hit-tests.
       builder: (context, child) => IgnorePointer(
         ignoring: anim.value < 0.6,
         child: Opacity(
@@ -307,24 +221,19 @@ class _HeroScreenState extends State<HeroScreen>
     final size = MediaQuery.of(context).size;
     final padding = MediaQuery.of(context).padding;
     final landscape = size.width >= size.height;
-    // Horizontal safe area for the wordmark: landscape insets (notch /
-    // cutout) sit on the sides — on the A142 the cutout arrives in
-    // `padding.top` (see copyRight), so take the larger of the two.
     final double wordmarkLeft =
         24 + (landscape ? max(padding.left, padding.top) : padding.left);
-    // Landscape: the copy takes the right half.
     final double copyLeft = landscape ? size.width / 2 : 24 + padding.left;
-    // DartNative quirk (A142, landscape): `size` spans the full display
-    // while the window loses the 48 dp display-cutout band on the side,
-    // and the cutout inset is reported in `padding.top` (t:48, r:0). So
-    // in landscape the side margin takes the larger of the two.
-    final copyRight =
+    final double copyRight =
         24.0 +
         (landscape ? max(padding.right, padding.top) + 16 : padding.right);
-    return Scaffold(
-      brightness: Brightness.dark,
-      backgroundColor: _bg,
-      body: Stack(
+    // Keep bottom copy clear of the native tab bar on both platforms.
+    final double bottomClearance =
+        padding.bottom + (Platform.isIOS ? 24 : 16);
+
+    return Container(
+      color: _bg,
+      child: Stack(
         children: [
           Positioned.fill(
             child: GestureDetector(
@@ -361,12 +270,11 @@ class _HeroScreenState extends State<HeroScreen>
               ),
             ),
           ),
-          // Scrim: keeps the glow off the copy (brief §3.7).
           Positioned(
             left: landscape ? size.width * 0.45 : 0,
             right: 0,
             bottom: 0,
-            top: landscape ? 0 : size.height * 0.5,
+            top: landscape ? 0 : size.height * 0.48,
             child: IgnorePointer(
               child: Container(
                 decoration: BoxDecoration(
@@ -377,7 +285,7 @@ class _HeroScreenState extends State<HeroScreen>
                     end: landscape
                         ? Alignment.centerRight
                         : Alignment.bottomCenter,
-                    colors: const [Color(0x00090E12), Color(0xE6090E12)],
+                    colors: const [Color(0x00090E12), Color(0xEB090E12)],
                     stops: const [0, 0.55],
                   ),
                 ),
@@ -387,12 +295,6 @@ class _HeroScreenState extends State<HeroScreen>
           Positioned(
             left: wordmarkLeft,
             top: padding.top + 14,
-            // The brief's identity guardrail: our wordmark leads; the
-            // DartNative name appears only as "for DartNative".
-            // Static, not a rise-in: on Android a faded-in Text
-            // straight over the SurfaceView (no ancestor but the
-            // Stack) came back invisible when the hero re-entered —
-            // present in the view tree, never drawn.
             child: const Text(
               'dart3d',
               style: TextStyle(
@@ -411,36 +313,24 @@ class _HeroScreenState extends State<HeroScreen>
               height: landscape ? size.height * 0.6 : size.height * 0.3,
               child: const Center(
                 child: Text(
-                  '3D stage unavailable — the screens below still work.',
+                  '3D stage unavailable — the tabs below still work.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 13, color: _muted),
                 ),
               ),
             ),
-          // The copy: bottom-anchored in portrait, the right half in
-          // landscape. Bounded above (clear of the wordmark and, in
-          // portrait, the logo) and scrollable, so short viewports and
-          // large text scales can't push it off-screen.
           Positioned(
             left: copyLeft,
             right: copyRight,
             top: landscape
                 ? padding.top + 16
                 : max(padding.top + 56, size.height * 0.36),
-            bottom: padding.bottom + 16,
-            // Bottom-aligned, shrink-wrapped; scrolls only when the
-            // copy outgrows the region. (A `reverse: true` scroll view
-            // latched its offset before the text finished laying out on
-            // Android's fresh launch and clipped the eyebrow.)
+            bottom: bottomClearance,
             child: Align(
               alignment: Alignment.bottomLeft,
               child: SingleChildScrollView(
                 child: SizedBox(
-                  // Full region width, so the centred CTA row centres on
-                  // the region, not on the widest text line.
                   width: landscape
-                      // Capped: text measured wider than it drew on the
-                      // A142 in landscape (see the inset quirk above).
                       ? min(size.width - copyLeft - copyRight, 320)
                       : size.width - copyLeft - copyRight,
                   child: _copy(mono, compact: landscape),
@@ -453,167 +343,123 @@ class _HeroScreenState extends State<HeroScreen>
     );
   }
 
-  /// The copy block; [compact] (landscape) tightens the headline so the
-  /// CTA stays on screen on a short viewport.
   Widget _copy(String mono, {bool compact = false}) => Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _rise(
-            400,
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 40,
-                  height: 3,
-                  decoration: const BoxDecoration(
-                    gradient: _brandGradient,
-                    borderRadius: BorderRadius.all(Radius.circular(2)),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  'COMMUNITY PLUGIN · FOR DARTNATIVE',
-                  style: TextStyle(
-                    fontFamily: mono,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 1.3,
-                    color: _accent,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          _rise(
-            520,
-            Text(
-              "Real 3D, on the platform's own GPU.",
-              style: TextStyle(
-                fontSize: compact ? 26 : 34,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.8,
-                height: 1.05,
-                color: _text,
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      _rise(
+        400,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 40,
+              height: 3,
+              decoration: const BoxDecoration(
+                gradient: _brandGradient,
+                borderRadius: BorderRadius.all(Radius.circular(2)),
               ),
             ),
-          ),
-          // Landscape (compact) drops the value props so the CTA stays
-          // above the fold on a ~400 dp-tall viewport (the block still
-          // scrolls if a large text scale outgrows it).
-          if (!compact) const SizedBox(height: 16),
-          if (!compact)
-          _rise(
-            640,
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _prop('Native renderers.',
-                    ' SceneKit on iOS, Filament on Android.'),
-                const SizedBox(height: 6),
-                _prop('One Dart scene graph.',
-                    ' flutter_scene documents, loaded as-is.'),
-                const SizedBox(height: 6),
-                _prop('PBR, physics, particles.',
-                    ' No Flutter renderer required.'),
-              ],
+            const SizedBox(height: 12),
+            Text(
+              'NATIVE 3D ENGINE · FOR DARTNATIVE',
+              style: TextStyle(
+                fontFamily: mono,
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                letterSpacing: 1.3,
+                color: _accent,
+              ),
             ),
-          ),
-          SizedBox(height: compact ? 18 : 24),
-          _rise(
-            740,
-            Column(
-              children: [
-                Button(
-                  onPressed: () => widget.onOpen(AppScreen.dice),
-                  shape: const StadiumBorder(),
-                  color: _accent,
-                  foregroundColor: _accentInk,
-                  height: 52,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  child: const Text('Roll the dice'),
-                ),
-                const SizedBox(height: 6),
-                Button(
-                  onPressed: () => widget.onOpen(AppScreen.showcase),
-                  color: const Color(0x00000000),
-                  foregroundColor: _text2,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  child: const Text('Showcase'),
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'dart3d is a community plugin, not affiliated with or '
-                  'endorsed by Presence Network Inc. DartNative and its logo '
-                  'belong to their owners.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 11, color: _muted, height: 1.35),
-                ),
-              ],
-            ),
-          ),
-        ],
-      );
-
-  Widget _prop(String lead, String rest) => RichText(
-        text: TextSpan(
-          style: const TextStyle(fontSize: 15, color: _text2, height: 1.35),
-          children: [
-            TextSpan(
-              text: lead,
-              style: const TextStyle(fontWeight: FontWeight.w600, color: _text),
-            ),
-            TextSpan(text: rest),
           ],
         ),
-      );
+      ),
+      const SizedBox(height: 10),
+      _rise(
+        520,
+        Text(
+          "Real 3D, on the platform's own GPU.",
+          style: TextStyle(
+            fontSize: compact ? 24 : 32,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.8,
+            height: 1.05,
+            color: _text,
+          ),
+        ),
+      ),
+      if (!compact) const SizedBox(height: 14),
+      if (!compact)
+        _rise(
+          640,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _prop(
+                'Native renderers.',
+                ' SceneKit on iOS, Filament on Android.',
+              ),
+              const SizedBox(height: 5),
+              _prop(
+                'One Dart scene graph.',
+                ' flutter_scene 0.25 documents, loaded as-is.',
+              ),
+              const SizedBox(height: 5),
+              _prop(
+                'PBR, physics & Mythic Dice.',
+                ' Drag the logo or jump straight in.',
+              ),
+            ],
+          ),
+        ),
+      SizedBox(height: compact ? 16 : 20),
+      _rise(
+        740,
+        Row(
+          children: [
+            Expanded(
+              child: Button(
+                onPressed: () => widget.onOpen(AppScreen.dice),
+                shape: const StadiumBorder(),
+                color: _accent,
+                foregroundColor: _accentInk,
+                height: 48,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                child: const Text('Roll Dice'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Button(
+                onPressed: () => widget.onOpen(AppScreen.explorer),
+                shape: const StadiumBorder(),
+                color: const Color(0x22FFFFFF),
+                foregroundColor: _text,
+                height: 48,
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+                child: const Text('Explore 3D'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  Widget _prop(String lead, String rest) => RichText(
+    text: TextSpan(
+      style: const TextStyle(fontSize: 14, color: _text2, height: 1.35),
+      children: [
+        TextSpan(
+          text: lead,
+          style: const TextStyle(fontWeight: FontWeight.w600, color: _text),
+        ),
+        TextSpan(text: rest),
+      ],
+    ),
+  );
 }
 
 enum _DragSource { pan, scale }
-
-/// Rolling frame / write-cost stats for the `DART3D_HERO_PERF` log.
-final class _HeroPerf {
-  final _dts = <double>[];
-  final _transformUs = <int>[];
-  final _glowUs = <int>[];
-  double seconds = 0;
-
-  void add(double dt, int transformUs, int? glowUs) {
-    if (dt > 0) {
-      _dts.add(dt * 1000);
-      seconds += dt;
-    }
-    _transformUs.add(transformUs);
-    if (glowUs != null) _glowUs.add(glowUs);
-  }
-
-  String report() {
-    String pct(List<num> v, double p) {
-      if (v.isEmpty) return '-';
-      final s = [...v]..sort();
-      return s[min(s.length - 1, (p * s.length).floor())].toStringAsFixed(1);
-    }
-
-    final slow = _dts.where((d) => d > 25).length;
-    final fps = seconds > 0 ? _dts.length / seconds : 0;
-    return 'ticks ${_dts.length} (${fps.toStringAsFixed(1)}/s) '
-        'dt p50 ${pct(_dts, .5)} p95 ${pct(_dts, .95)} '
-        'max ${pct(_dts, 1)} ms, >25ms $slow · '
-        'xform p50 ${pct(_transformUs, .5)} max ${pct(_transformUs, 1)} us · '
-        'glow n ${_glowUs.length} p50 ${pct(_glowUs, .5)} '
-        'p95 ${pct(_glowUs, .95)} max ${pct(_glowUs, 1)} us';
-  }
-
-  void reset() {
-    _dts.clear();
-    _transformUs.clear();
-    _glowUs.clear();
-    seconds = 0;
-  }
-}
