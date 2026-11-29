@@ -10,11 +10,12 @@
 // directly.
 // ignore_for_file: implementation_imports
 
-import 'package:dart3d/src/particle_sim.dart';
 import 'package:dart3d/src/particles.dart';
 import 'package:dart3d/src/scene_model.dart';
 import 'package:test/test.dart';
 import 'package:vector_math/vector_math.dart';
+
+import 'support/particle_sim.dart';
 
 /// A small emitter: 60 particles/s, 0.5 s lifetime, empty module
 /// stack — deterministic counts with no over-life shaping.

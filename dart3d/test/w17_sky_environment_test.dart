@@ -4,6 +4,8 @@ import 'package:dart3d/dart3d.dart';
 import 'package:test/test.dart';
 import 'package:vector_math/vector_math.dart';
 
+import 'support/sky_generator.dart';
+
 void main() {
   group('W17 physical sky generator & skyEnvironment', () {
     test('sun disc peak sits at sunDirection and tracks sun movement', () {

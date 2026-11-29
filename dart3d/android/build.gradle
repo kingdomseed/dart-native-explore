@@ -119,13 +119,13 @@ dependencies {
     // unpinned `+` range in upstream's build.gradle); exclude its
     // transitive stdlib so the consuming app's Kotlin plugin owns the
     // stdlib version on the compile classpath.
-    implementation("com.google.android.filament:filament-android:${filamentVersion}") {
+    implementation "com.google.android.filament:filament-android:${filamentVersion}", {
         exclude group: 'org.jetbrains.kotlin'
     }
-    implementation("com.google.android.filament:filament-utils-android:${filamentVersion}") {
+    implementation "com.google.android.filament:filament-utils-android:${filamentVersion}", {
         exclude group: 'org.jetbrains.kotlin'
     }
-    implementation("com.google.android.filament:filamat-android:${filamentVersion}") {
+    implementation "com.google.android.filament:filamat-android:${filamentVersion}", {
         exclude group: 'org.jetbrains.kotlin'
     }
     // W21 KTX2: no Java-side standalone KTX2 decoder exists in the
@@ -135,7 +135,7 @@ dependencies {
     // TextureFactory reaches it through a dlsym shim in dart3d_jni.cpp.
     // None of gltfio's Java API is referenced; the dep only needs to
     // package the .so.
-    implementation("com.google.android.filament:gltfio-android:${filamentVersion}") {
+    implementation "com.google.android.filament:gltfio-android:${filamentVersion}", {
         exclude group: 'org.jetbrains.kotlin'
     }
 

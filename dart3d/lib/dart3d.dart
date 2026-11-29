@@ -1,7 +1,7 @@
 /// dart3d — a general-purpose 3D scene plugin for DartNative.
 ///
-/// Apps describe scenes as `.fscene` documents ([SceneDocument] from
-/// `package:scene`), hand them to a [SceneController], and place a
+/// Apps describe scenes as right-handed `.fscene` format-6 documents
+/// ([SceneDocument]), hand them to a [SceneController], and place a
 /// [SceneView] in the widget tree. Documents and updates travel to the
 /// native renderer as `PluginMutation` bytes; iOS renders with SceneKit
 /// and Android with Filament + Jolt.
@@ -29,14 +29,12 @@ export 'src/geometry/paths.dart';
 export 'src/geometry/proc.dart';
 export 'src/glb_import.dart';
 export 'src/lut_assets.dart';
-export 'src/particle_sim.dart';
 export 'src/particles.dart';
 export 'src/raycast.dart';
 export 'src/scene_model.dart';
 export 'src/scene_controller.dart'
     show NodeTransform, SceneController, SceneTickListener;
 export 'src/scene_pointer.dart';
-export 'src/sky_generator.dart';
 export 'src/scene_view.dart' show SceneQuality, SceneView;
 export 'src/subtree_stream.dart';
 export 'src/ffi_bindings.dart' show Dart3dFFIBindings;

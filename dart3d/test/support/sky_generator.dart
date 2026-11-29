@@ -7,14 +7,14 @@
 /// Android and `FsceneRealizer.swift` on iOS) implement the same math natively
 /// so equirect generation stays off the Dart isolate and well inside the A142
 /// frame budget.
+// ignore_for_file: implementation_imports
 library;
 
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:dart3d/src/scene_model.dart';
 import 'package:vector_math/vector_math.dart';
-
-import 'scene_model.dart';
 
 const double _kRayleighZenithSize = 8400.0;
 const double _kMieZenithSize = 1250.0;
