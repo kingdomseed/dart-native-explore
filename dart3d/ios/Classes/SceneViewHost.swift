@@ -2811,6 +2811,9 @@ final class SceneViewHost: SCNView {
             resourceDefs = ctx.resourceDefs
             if let old, let new = materialsById[key] {
                 let isCatcher = ctx.shadowCatcherConfigurations[key] != nil
+                if old.name == "d3.sprite" || new.name == "d3.sprite" {
+                    ctx.refreshVariantDefaults(key: key, material: new)
+                }
                 if wasCatcher || isCatcher {
                     ctx.refreshVariantDefaults(
                         key: key, material: new)
@@ -2840,6 +2843,9 @@ final class SceneViewHost: SCNView {
             // W16: a material an `lod` level references — re-resolve
             // each consuming spec against the fresh instance.
             rebindLodConsumers(key, ctx)
+            for nodeKey in cameraFacing.keys {
+                applyBillboardMaterialPolicy(nodeKey)
+            }
             bakedShadowCatcherRegistry.materialWasUpserted(
                 key: key,
                 configuration: ctx.shadowCatcherConfigurations[key],
@@ -5537,6 +5543,12 @@ extension SceneViewHost: SCNSceneRendererDelegate {
         bakedShadowCatcherRegistry.renderDirty(at: time, host: self)
         renderDueTargets(at: time)
         syncScreenSubviews()
+    }
+
+    func applyBillboardMaterialPolicy(_ key: UInt64) {
+        guard let spec = cameraFacing[key], spec.shape == "billboard",
+              let node = spec.node else { return }
+        node.castsShadow = node.geometry?.firstMaterial?.name != "d3.sprite"
     }
 
     /// W26: rebuilds each `cameraFacing` entry's geometry expanded

@@ -369,6 +369,16 @@ class Dart3dView(context: Context) : FrameLayout(context) {
         TextureSampler.MagFilter.LINEAR,
         TextureSampler.WrapMode.REPEAT)
 
+    private val spriteTextureSampler = TextureSampler(
+        TextureSampler.MinFilter.LINEAR,
+        TextureSampler.MagFilter.LINEAR,
+        TextureSampler.WrapMode.CLAMP_TO_EDGE)
+
+    internal fun materialTextureSampler(
+        param: String, resourceSampler: TextureSampler?,
+    ): TextureSampler = resourceSampler
+        ?: if (param == "spriteMap") spriteTextureSampler else textureSampler
+
     /**
      * Neutral 1×1 fallbacks — bound on every texture-less slot so the
      * shader's factor×texture math reads as factor-only. `fallbackWhite`
@@ -1110,6 +1120,17 @@ class Dart3dView(context: Context) : FrameLayout(context) {
     internal var particleRuntimes:
         MutableMap<Long, MutableList<ParticleRuntime>> = HashMap()
         private set
+
+    private var spriteMaterialBacking: Material? = null
+
+    internal val spriteMaterial: Material
+        get() = spriteMaterialBacking ?: loadFixed(MaterialPackages.spriteSpec(
+            MaterialPackages.apiFor(engine.backend))).also {
+                spriteMaterialBacking = it
+            }
+
+    internal fun isSpriteMaterial(instance: MaterialInstance): Boolean =
+        instance.material.nativeObject == spriteMaterialBacking?.nativeObject
 
     /**
      * Compiled sprite materials — one per wire `blendMode` since
@@ -2337,6 +2358,8 @@ class Dart3dView(context: Context) : FrameLayout(context) {
             particleAdditiveMaterial?.let { engine.destroyMaterial(it) }
             particleAlphaMaterial = null
             particleAdditiveMaterial = null
+            spriteMaterialBacking?.let { engine.destroyMaterial(it) }
+            spriteMaterialBacking = null
             for ((_, m) in materialVariants) engine.destroyMaterial(m)
             materialVariants.clear()
             engine.destroyRenderer(renderer)
@@ -3632,10 +3655,9 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                 resources.textures[key] = r.texture
                 pendingPayloadRefs.remove(key)
                 var n = 0
-                val sampler =
-                    resources.textureSamplers[key] ?: textureSampler
                 for ((mi, param) in resources.textureConsumers[key].orEmpty()) {
-                    mi.setParameter(param, r.texture, sampler)
+                    mi.setParameter(param, r.texture,
+                        materialTextureSampler(param, resources.textureSamplers[key]))
                     n++
                 }
                 Log.i(TAG, "upsertResource texture $key: rebound $n consumer(s)")
@@ -4003,11 +4025,11 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                         resources.textures[texKey] = r.texture
                         pendingPayloadRefs.remove(texKey)
                         var n = 0
-                        val sampler = resources.textureSamplers[texKey]
-                            ?: textureSampler
                         for ((mi, param) in
                             resources.textureConsumers[texKey].orEmpty()) {
-                            mi.setParameter(param, r.texture, sampler)
+                            mi.setParameter(param, r.texture,
+                                materialTextureSampler(param,
+                                    resources.textureSamplers[texKey]))
                             n++
                         }
                         Log.i(TAG, "upsertPayload $key: texture $texKey" +
