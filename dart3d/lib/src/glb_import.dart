@@ -62,7 +62,9 @@ SceneDocument importGlbToSceneDocument(
   final doc = parseGltfJson(container.json);
   _deliverWarnings(doc.warnings, onWarning);
   final gltf = decodeMeshoptBufferViews(doc, container.binaryChunk);
-  return buildSceneDocument(gltf.doc, gltf.bufferData);
+  final sceneDoc = buildSceneDocument(gltf.doc, gltf.bufferData);
+  applyMeshSplitHints(sceneDoc);
+  return sceneDoc;
 }
 
 /// Converts a multi-file glTF (`.gltf` JSON plus external `.bin` and image
@@ -86,7 +88,9 @@ SceneDocument importGltfToSceneDocument(
   final normalized = _normalizeGltf(gltfBytes, resolveUri);
   _deliverWarnings(normalized.doc.warnings, onWarning);
   final gltf = decodeMeshoptBufferViews(normalized.doc, normalized.bufferData);
-  return buildSceneDocument(gltf.doc, gltf.bufferData);
+  final sceneDoc = buildSceneDocument(gltf.doc, gltf.bufferData);
+  applyMeshSplitHints(sceneDoc);
+  return sceneDoc;
 }
 
 // Delivers parse-time warnings to onWarning, or prints them when absent.

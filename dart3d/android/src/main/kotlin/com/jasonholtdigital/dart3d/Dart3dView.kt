@@ -142,6 +142,7 @@ class Dart3dView(context: Context) : FrameLayout(context) {
     // SceneKit orthographicScale semantic: view half-height in world
     // units; 1.0 is the SCNCamera default when the wire omits it.
     private var cameraOrthoScale = 1.0
+    private var cameraFallbackSpec: RenderTargets.CameraSpec? = null
     private var viewportW = 0
     private var viewportH = 0
 
@@ -1264,22 +1265,20 @@ class Dart3dView(context: Context) : FrameLayout(context) {
     private fun applyProjection() {
         if (viewportH <= 0) return
         val aspect = viewportW.toDouble() / viewportH.toDouble()
+        val density = context.resources.displayMetrics.density
         cameraNodeKey?.takeIf { nodesById[it]?.cameraDeclarations == 1 }
             ?.let { nodeCameraProps[it] }?.let {
-            it.applyTo(camera, aspect)
+            it.applyTo(camera, aspect, viewportW, viewportH, density)
             return
         }
-        if (cameraOrtho) {
-            // iOS maps projection:'orthographic' onto SCNCamera's
-            // orthographicProjection; its orthographicScale is the
-            // view half-height in world units, so top=+scale and
-            // left/right follow the viewport aspect.
+        val activeSpec = cameraFallbackSpec
+        if (activeSpec != null) {
+            activeSpec.applyTo(camera, aspect, viewportW, viewportH, density)
+        } else if (cameraOrtho) {
             val halfH = cameraOrthoScale
             val halfW = halfH * aspect
             camera.setProjection(Camera.Projection.ORTHO,
                 -halfW, halfW, -halfH, halfH, cameraNear, cameraFar)
-            Log.i(TAG, "ortho projection applied: halfH=$halfH" +
-                " aspect=$aspect near=$cameraNear far=$cameraFar")
         } else {
             camera.setProjection(
                 cameraFovDeg, aspect,
@@ -3840,18 +3839,13 @@ class Dart3dView(context: Context) : FrameLayout(context) {
     }
 
     private fun applyCameraProps(props: JSONObject) {
-        props.tag("fovRadiansY").d3Double()?.let {
-            cameraFovDeg = it * 180.0 / Math.PI
-        }
-        props.tag("near").d3Double()?.let { cameraNear = it }
-        props.tag("far").d3Double()?.let { cameraFar = it }
-        // projection:{s:'orthographic'} — anything else (or absent) is
-        // the perspective path. orthoScale is the provisional wire
-        // field carrying SCN's orthographicScale (half-height); the
-        // SCN default of 1.0 applies when the doc omits it.
-        cameraOrtho = props.tag("projection").d3String() == "orthographic"
-        cameraOrthoScale = props.tag("orthoScale").d3Double()
-            ?: props.tag("orthographicScale").d3Double() ?: 1.0
+        val parsed = RenderTargets.CameraSpec.parse(props)
+        cameraFallbackSpec = parsed
+        cameraFovDeg = parsed.fovDeg
+        cameraNear = parsed.near
+        cameraFar = parsed.far
+        cameraOrtho = parsed.ortho
+        cameraOrthoScale = parsed.orthoScale
         applyProjection()
     }
 

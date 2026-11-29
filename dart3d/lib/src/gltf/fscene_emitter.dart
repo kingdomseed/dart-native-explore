@@ -917,6 +917,18 @@ LocalId? _buildTexture(
       sourceIndex >= doc.images.length) {
     return null;
   }
+  Map<String, Object?>? wrapUnknown;
+  final samplerIdx = texture.sampler;
+  if (samplerIdx != null &&
+      samplerIdx >= 0 &&
+      samplerIdx < doc.samplers.length) {
+    final s = doc.samplers[samplerIdx];
+    final wrapS = _gltfWrapName(s.wrapS);
+    final wrapT = _gltfWrapName(s.wrapT);
+    if (wrapS != 'repeat' || wrapT != 'repeat') {
+      wrapUnknown = <String, Object?>{'wrapS': wrapS, 'wrapT': wrapT};
+    }
+  }
   final image = doc.images[sourceIndex];
   if (image.bufferView != null) {
     final viewIndex = image.bufferView!;
@@ -953,6 +965,7 @@ LocalId? _buildTexture(
             document.newId(),
             payload: payload.id,
             content: content.name,
+            unknown: wrapUnknown ?? const {},
           ),
         )
         .id;
@@ -967,12 +980,19 @@ LocalId? _buildTexture(
             document.newId(),
             asset: AssetRef(image.uri!),
             content: content.name,
+            unknown: wrapUnknown ?? const {},
           ),
         )
         .id;
   }
   return null;
 }
+
+String _gltfWrapName(int gltfWrap) => switch (gltfWrap) {
+  33071 => 'clamp',
+  33648 => 'mirror',
+  _ => 'repeat',
+};
 
 /// Names the image container [mimeType] (or the magic bytes, when the mime
 /// type is missing) for the payload `format` field. Any value other than

@@ -27,6 +27,7 @@ class NodeChange {
     this.name = false,
     this.layers = false,
     this.visible = false,
+    this.shadowCasting = false,
     this.renderOrder = false,
     this.reparented = false,
     this.components = false,
@@ -47,6 +48,9 @@ class NodeChange {
 
   /// The visibility flag changed.
   final bool visible;
+
+  /// The shadow casting mode changed.
+  final bool shadowCasting;
 
   /// The render order changed.
   final bool renderOrder;
@@ -146,6 +150,7 @@ SceneDiff diffScene(SceneDocument oldDocument, SceneDocument newDocument) {
       name: oldNode.name != newNode.name,
       layers: oldNode.layers != newNode.layers,
       visible: oldNode.visible != newNode.visible,
+      shadowCasting: oldNode.shadowCastingMode != newNode.shadowCastingMode,
       renderOrder: oldNode.renderOrder != newNode.renderOrder,
       reparented: oldParents[id] != newParents[id],
       components:
@@ -163,6 +168,7 @@ SceneDiff diffScene(SceneDocument oldDocument, SceneDocument newDocument) {
         change.name ||
         change.layers ||
         change.visible ||
+        change.shadowCasting ||
         change.renderOrder ||
         change.reparented ||
         change.components ||

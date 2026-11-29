@@ -157,6 +157,8 @@ List<Map<String, Object?>> diffCommands(
       if (change.name) 'name',
       if (change.layers) 'layers',
       if (change.visible) 'visible',
+      if (change.shadowCasting) 'shadowCasting',
+      if (change.renderOrder) 'renderOrder',
       if (change.reparented) 'reparented',
       if (change.components) 'components',
       if (change.skin) 'skin',
@@ -269,6 +271,8 @@ Map<String, Object?> encodeNodeCommandSpec(NodeSpec node, SceneDocument doc) {
     if (node.instance != null)
       'instance': encodeInstanceSpec(node.instance!, idKey),
     if (!node.visible) 'visible': false,
+    if (node.shadowCastingMode != 'on') 'shadowCasting': node.shadowCastingMode,
+    if (node.renderOrder != 0) 'renderOrder': node.renderOrder,
   };
 }
 

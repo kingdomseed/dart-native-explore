@@ -600,6 +600,7 @@ enum FsceneRealizer {
         var shadowCatcherBindings:
             [UInt64: [ShadowCatcherMaterialBinding]] = [:]
         var textures: [UInt64: DecodedTexture] = [:]
+        var textureWrapModes: [UInt64: (SCNWrapMode, SCNWrapMode)] = [:]
         var environments: [UInt64: [String: Any]] = [:]
         var payloadSpecs: [UInt64: PayloadSpec] = [:]
         var deferredResourceIds: Set<UInt64> = []
@@ -3122,6 +3123,10 @@ enum FsceneRealizer {
                 prop.contents = tex.contents
                 if tex.mtlTexture != nil { prop.mipFilter = .linear }
             }
+            if let (ws, wt) = textureWrapModes[tex.key] {
+                prop.wrapS = ws
+                prop.wrapT = wt
+            }
         }
 
         func applyRenderTextureSlot(_ m: SCNMaterial,
@@ -3225,6 +3230,20 @@ enum FsceneRealizer {
         func decodeTexture(_ key: UInt64, _ r: [String: Any]) {
             let started = DispatchTime.now().uptimeNanoseconds
             let content = r["content"] as? String ?? "color"
+            let wrapS = (r["wrapS"] as? String) ?? (r["wrap"] as? String)
+            let wrapT = (r["wrapT"] as? String) ?? (r["wrap"] as? String)
+            if wrapS != nil || wrapT != nil {
+                func toWrap(_ name: String?) -> SCNWrapMode {
+                    switch name {
+                    case "clamp": return .clamp
+                    case "mirror": return .mirror
+                    default: return .repeat
+                    }
+                }
+                textureWrapModes[key] = (toWrap(wrapS), toWrap(wrapT))
+            } else {
+                textureWrapModes.removeValue(forKey: key)
+            }
             if r["payload"] != nil {
                 guard let token = r["payload"] as? String,
                       let pid = D3Wire.localIdKey(token) else {
@@ -4138,6 +4157,9 @@ enum FsceneRealizer {
             if let layers = spec["layers"] as? Int, layers != 1 {
                 node.categoryBitMask = layers
             }
+            let shadowMode = (spec["shadowCasting"] as? String) ?? "on"
+            let renderOrder = (spec["renderOrder"] as? NSNumber)?.doubleValue ?? 0.0
+            node.renderingOrder = Int(renderOrder.rounded())
             // `skin` is a node member, not a component — record the
             // binding; the skinner attaches once the skin record and
             // the mesh's geometry both exist (`resolveSkinAttachments`
@@ -4162,6 +4184,46 @@ enum FsceneRealizer {
             }
             for (i, c) in comps.enumerated() {
                 decodeComponent(key: key, node: node, index: i, spec: c)
+            }
+            Self.applyNodeRenderProps(node, shadowMode: shadowMode,
+                                      renderOrder: renderOrder)
+        }
+
+        static func applyNodeRenderProps(_ node: SCNNode, shadowMode: String,
+                                         renderOrder: Double) {
+            let order = Int(renderOrder.rounded())
+            let targets = [node] + node.childNodes.filter {
+                $0.name?.hasPrefix("d3prim:") == true
+            }
+            for target in targets {
+                target.renderingOrder = order
+                let isSprite = target.geometry?.firstMaterial?.name == "d3.sprite"
+                switch shadowMode {
+                case "off":
+                    target.castsShadow = false
+                case "shadowsOnly":
+                    target.castsShadow = !isSprite
+                    if let g = target.geometry?.copy() as? SCNGeometry {
+                        g.materials = g.materials.map { m in
+                            let copy = (m.copy() as? SCNMaterial) ?? m
+                            copy.colorBufferWriteMask = []
+                            return copy
+                        }
+                        target.geometry = g
+                    }
+                case "doubleSided":
+                    target.castsShadow = !isSprite
+                    if let g = target.geometry?.copy() as? SCNGeometry {
+                        g.materials = g.materials.map { m in
+                            let copy = (m.copy() as? SCNMaterial) ?? m
+                            copy.isDoubleSided = true
+                            return copy
+                        }
+                        target.geometry = g
+                    }
+                default:
+                    target.castsShadow = !isSprite
+                }
             }
         }
 
@@ -5483,12 +5545,93 @@ enum FsceneRealizer {
             cameraFovOwners[key] = CameraFovOwner(cam,
                 fov: d3Double(p["fovRadiansY"]) ?? .pi / 3,
                 declarationCount: (cameraFovOwners[key]?.declarationCount ?? 0) + 1)
-            if let n = d3Double(p["near"]) { cam.zNear = n }
-            if let f = d3Double(p["far"]) { cam.zFar = f }
+            let perspNear = d3Double(p["near"]) ?? 0.05
+            let perspFar = d3Double(p["far"]) ?? 1000.0
+            cam.zNear = perspNear
+            cam.zFar = perspFar
             if (p["projection"] as? [String: Any])?["s"] as? String == "orthographic" {
                 cam.usesOrthographicProjection = true
-                if let s = d3Double(p["orthoScale"] ?? p["orthographicScale"]) {
+                let has025 = p["orthographicSize"] != nil
+                    || p["orthographicWidth"] != nil
+                    || p["orthographicHeight"] != nil
+                    || p["orthographicNear"] != nil
+                    || p["orthographicFar"] != nil
+                    || p["orthographicPixelsPerUnit"] != nil
+                    || p["orthographicZoom"] != nil
+                    || p["orthographicOffset"] != nil
+                let legacyScale = d3Double(p["orthoScale"] ?? p["orthographicScale"])
+                if !has025, let s = legacyScale {
                     cam.orthographicScale = CGFloat(s)
+                } else {
+                    let sizeMode = d3String(p["orthographicSize"]) ?? "height"
+                    let oWidth = max(d3Double(p["orthographicWidth"]) ?? 10.0, 1e-6)
+                    let oHeight = max(d3Double(p["orthographicHeight"]) ?? 10.0, 1e-6)
+                    let oZoom = max(d3Double(p["orthographicZoom"]) ?? 1.0, 1e-6)
+                    let oPpu = max(d3Double(p["orthographicPixelsPerUnit"]) ?? 32.0, 1e-6)
+                    let oNear = d3Double(p["orthographicNear"]) ?? 0.0
+                    let oFarRaw = d3Double(p["orthographicFar"]) ?? perspFar
+                    let oFar = oFarRaw > oNear + 1e-4 ? oFarRaw : oNear + 1.0
+                    var ox = 0.0, oy = 0.0
+                    if let offMap = p["orthographicOffset"] as? [String: Any],
+                       let arr = offMap["v2"] as? [Any], arr.count >= 2 {
+                        ox = (arr[0] as? NSNumber)?.doubleValue ?? 0.0
+                        oy = (arr[1] as? NSNumber)?.doubleValue ?? 0.0
+                    }
+                    let bounds = host.bounds.size
+                    let logicalW = bounds.width > 1 ? Double(bounds.width) : 800.0
+                    let logicalH = bounds.height > 1 ? Double(bounds.height) : 600.0
+                    let aspect = max(logicalW / max(logicalH, 1.0), 1e-6)
+                    let halfW: Double
+                    let halfH: Double
+                    switch sizeMode {
+                    case "width":
+                        halfW = (oWidth * 0.5) / oZoom
+                        halfH = halfW / aspect
+                    case "contain":
+                        let refAspect = oWidth / oHeight
+                        if aspect >= refAspect {
+                            halfH = (oHeight * 0.5) / oZoom
+                            halfW = halfH * aspect
+                        } else {
+                            halfW = (oWidth * 0.5) / oZoom
+                            halfH = halfW / aspect
+                        }
+                    case "cover":
+                        let refAspect = oWidth / oHeight
+                        if aspect >= refAspect {
+                            halfW = (oWidth * 0.5) / oZoom
+                            halfH = halfW / aspect
+                        } else {
+                            halfH = (oHeight * 0.5) / oZoom
+                            halfW = halfH * aspect
+                        }
+                    case "stretch":
+                        halfW = (oWidth * 0.5) / oZoom
+                        halfH = (oHeight * 0.5) / oZoom
+                    case "pixelsPerUnit":
+                        halfW = (logicalW / oPpu) * 0.5 / oZoom
+                        halfH = (logicalH / oPpu) * 0.5 / oZoom
+                    default:
+                        halfH = (oHeight * 0.5) / oZoom
+                        halfW = halfH * aspect
+                    }
+                    if sizeMode != "stretch" && ox == 0 && oy == 0 && oNear >= 0 {
+                        cam.orthographicScale = CGFloat(halfH)
+                        cam.zNear = max(oNear, 1e-4)
+                        cam.zFar = oFar
+                    } else {
+                        let l = Float(-halfW + ox), r = Float(halfW + ox)
+                        let b = Float(-halfH + oy), t = Float(halfH + oy)
+                        let n = Float(oNear), f = Float(oFar)
+                        var m = SCNMatrix4Identity
+                        m.m11 = 2.0 / max(r - l, 1e-6)
+                        m.m22 = 2.0 / max(t - b, 1e-6)
+                        m.m33 = -1.0 / max(f - n, 1e-6)
+                        m.m41 = -(r + l) / max(r - l, 1e-6)
+                        m.m42 = -(t + b) / max(t - b, 1e-6)
+                        m.m43 = -n / max(f - n, 1e-6)
+                        cam.projectionTransform = m
+                    }
                 }
             }
             node.camera = cam
@@ -5605,15 +5748,34 @@ enum FsceneRealizer {
                 // the flag so a tier change restores the light.
                 host.shadowAuthored.insert(ObjectIdentifier(light))
                 light.castsShadow = host.viewQuality != "low"
-                if host.viewQuality == "high" {
+                if type == .omni {
+                    light.shadowMapSize = CGSize(width: 512, height: 512)
+                } else if host.viewQuality == "high" {
                     light.shadowMapSize = CGSize(width: 2048,
                                                  height: 2048)
+                }
+                if let res = d3Double(p["shadowMapResolution"])
+                    ?? (p["shadowMapResolution"] as? NSNumber)?.doubleValue {
+                    let s = min(4096, max(64, res.rounded()))
+                    light.shadowMapSize = CGSize(width: s, height: s)
                 }
                 if let v = d3Double(p["shadowRadius"]) {
                     light.shadowRadius = CGFloat(v)
                 }
+                if let v = d3Double(p["shadowSoftness"]) {
+                    light.shadowRadius = CGFloat(v)
+                }
                 if let v = d3Double(p["shadowDepthBias"]) {
                     light.shadowBias = CGFloat(v)
+                }
+                if let v = d3Double(p["shadowNear"]), v > 0 {
+                    light.zNear = CGFloat(v)
+                }
+                if type != .directional,
+                   let faces = d3String(p["shadowCasterFaces"])
+                       ?? p["shadowCasterFaces"] as? String,
+                   faces == "back" {
+                    light.forcesBackFaceCasters = true
                 }
                 // SceneKit stops drawing shadows 100 units from the
                 // camera unless told otherwise. The wire has no such

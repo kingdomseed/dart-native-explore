@@ -528,7 +528,15 @@ object FsceneRealizer {
     // Upstream NodeChange field names updateNode applies.
     private val NODE_UPDATE_FLAGS = setOf(
         "transform", "name", "layers", "visible",
+        "shadowCasting", "renderOrder",
         "reparented", "components", "skin")
+
+    /**
+     * Maps upstream `NodeSpec.renderOrder` (signed double, 0 = default)
+     * onto Filament's 3-bit renderable priority (`0..7`, `4` = default).
+     */
+    internal fun filamentRenderPriority(renderOrder: Double): Int =
+        (4 + kotlin.math.round(renderOrder).toInt()).coerceIn(0, 7)
 
     /**
      * A Context whose registries ARE the host's live ones — decode
@@ -704,6 +712,10 @@ object FsceneRealizer {
         // Upstream 32-bit render-layer mask; realized onto the
         // renderable's 8-bit Filament layerMask.
         var layers: Int = 1,
+        // 0.25 node shadowCasting mode: "on" | "off" | "doubleSided" | "shadowsOnly".
+        var shadowCastingMode: String = "on",
+        // 0.25 node renderOrder: mapped onto Filament's 0..7 priority (0 -> 4).
+        var renderOrder: Double = 0.0,
         // Geometry the node's mesh component resolved to — colliders
         // read these for convexHull / boundingBox / triMesh shapes.
         var lastGeoPositions: FloatArray? = null,
@@ -1778,8 +1790,9 @@ object FsceneRealizer {
                 .boundingBox(Box(gm.bounds[0], gm.bounds[1], gm.bounds[2],
                     gm.bounds[3], gm.bounds[4], gm.bounds[5]))
                 .layerMask(0xFF, rec.layers and 0xFF)
-                .castShadows(!sprite)
-                .receiveShadows(!sprite)
+                .priority(filamentRenderPriority(rec.renderOrder))
+                .castShadows(!sprite && rec.shadowCastingMode != "off")
+                .receiveShadows(!sprite && rec.shadowCastingMode != "shadowsOnly")
                 .geometry(0, gm.primitiveType, gm.vertexBuffer,
                     gm.indexBuffer)
                 .material(0, inst)
@@ -2745,7 +2758,29 @@ object FsceneRealizer {
                 ?.let { texturePayloadIds[key] = it }
             when (val res = TextureFactory.realize(
                 host, key, r, payloadSpecs)) {
-                is TextureFactory.Result.Ready -> textures[key] = res.texture
+                is TextureFactory.Result.Ready -> {
+                    textures[key] = res.texture
+                    val wrapS = r.optString("wrapS").takeIf { it.isNotEmpty() }
+                        ?: r.optString("wrap").takeIf { it.isNotEmpty() }
+                    val wrapT = r.optString("wrapT").takeIf { it.isNotEmpty() }
+                        ?: r.optString("wrap").takeIf { it.isNotEmpty() }
+                    if (wrapS != null || wrapT != null) {
+                        fun toWrap(name: String?): TextureSampler.WrapMode =
+                            when (name) {
+                                "clamp" -> TextureSampler.WrapMode.CLAMP_TO_EDGE
+                                "mirror" -> TextureSampler.WrapMode.MIRRORED_REPEAT
+                                else -> TextureSampler.WrapMode.REPEAT
+                            }
+                        val s = TextureSampler(
+                            TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+                            TextureSampler.MagFilter.LINEAR,
+                            toWrap(wrapS),
+                            toWrap(wrapT),
+                            TextureSampler.WrapMode.REPEAT,
+                        )
+                        textureSamplers[key] = s
+                    }
+                }
                 TextureFactory.Result.Pending -> {
                     pendingPayloadRefs.add(key)
                     Log.i(TAG, "texture $key: awaiting payload")
@@ -3069,6 +3104,9 @@ object FsceneRealizer {
             if (spec.has("visible") && !spec.getBoolean("visible")) {
                 rec.hidden = true
             }
+            rec.shadowCastingMode =
+                spec.optString("shadowCasting").takeIf { it.isNotEmpty() } ?: "on"
+            rec.renderOrder = spec.optDouble("renderOrder", 0.0)
             // W11: the `skin` member binds the node to a `skins`
             // entry — read before components so decodeMesh's skinning
             // attach sees it.
@@ -3406,12 +3444,28 @@ object FsceneRealizer {
                 // Node `layers` → the renderable's 8-bit Filament mask
                 // (the view sees every layer — Dart3dView.init).
                 .layerMask(0xFF, rec.layers and 0xFF)
-                .castShadows(true)
-                .receiveShadows(true)
+                .priority(filamentRenderPriority(rec.renderOrder))
+                .castShadows(rec.shadowCastingMode != "off")
+                .receiveShadows(rec.shadowCastingMode != "shadowsOnly")
             for (i in prims.indices) {
+                val baseInst = primInstances[i]
+                val inst = when (rec.shadowCastingMode) {
+                    "shadowsOnly" -> baseInst.material.createInstance().apply {
+                        setColorWrite(false)
+                        setDepthWrite(false)
+                    }
+                    "doubleSided" -> {
+                        if (!baseInst.isDoubleSided) {
+                            baseInst.material.createInstance().apply {
+                                setDoubleSided(true)
+                            }
+                        } else baseInst
+                    }
+                    else -> baseInst
+                }
                 builder.geometry(i, prims[i].primitiveType,
                     prims[i].vertexBuffer, prims[i].indexBuffer)
-                    .material(i, primInstances[i])
+                    .material(i, inst)
             }
             if (skinBuf != null) {
                 builder.enableSkinningBuffers(true)
@@ -4396,20 +4450,35 @@ object FsceneRealizer {
                 val lm = host.engine.lightManager
                 val lightInstance = lm.getInstance(rec.entity)
                 val so = lm.getShadowOptions(lightInstance)
-                so.mapSize =
-                    if (host.viewQuality == "high") 2048 else 1024
+                so.mapSize = when {
+                    type == LightManager.Type.POINT -> 512
+                    host.viewQuality == "high" -> 2048
+                    else -> 1024
+                }
+                p.tag("shadowMapResolution").d3Double()?.let {
+                    so.mapSize = it.toInt().coerceIn(64, 4096)
+                }
                 p.tag("shadowDepthBias").d3Double()?.let {
                     so.constantBias = it.toFloat()
                     so.normalBias = (it * 0.5).toFloat()
                 }
+                p.tag("shadowNormalBias").d3Double()?.let {
+                    so.normalBias = it.toFloat()
+                }
                 p.tag("shadowRadius").d3Double()?.let {
                     so.shadowBulbRadius = it.toFloat()
+                }
+                p.tag("shadowSoftness").d3Double()?.let {
+                    so.shadowBulbRadius = it.toFloat()
+                }
+                p.tag("shadowNear").d3Double()?.let {
+                    if (it > 0.0) so.shadowNearHint = it.toFloat()
                 }
                 if (type == LightManager.Type.DIRECTIONAL) {
                     decodeDirectionalShadowOptions(so, p)
                 }
                 lm.setShadowOptionsPreservingTransform(lightInstance, so)
-                Log.i(TAG, "shadow options: mapSize=${so.mapSize}" +
+                Log.i(TAG, "shadow options ($type): mapSize=${so.mapSize}" +
                     " cascades=${so.shadowCascades}" +
                     " far=${so.shadowFar} contactDist=${so.maxShadowDistance}" +
                     " contact=${so.screenSpaceContactShadows}" +
@@ -5538,6 +5607,35 @@ object FsceneRealizer {
                 }
                 // W18: runtime-owned entities track the node's layers.
                 for (rt in rec.particleRuntimes) rt.applyLayers(rec.layers)
+            }
+            if ("shadowCasting" in flags) {
+                rec.shadowCastingMode =
+                    spec.optString("shadowCasting").takeIf { it.isNotEmpty() } ?: "on"
+                val rm = host.engine.renderableManager
+                if (rm.hasComponent(rec.entity)) {
+                    val ri = rm.getInstance(rec.entity)
+                    rm.setCastShadows(ri, rec.shadowCastingMode != "off")
+                    rm.setReceiveShadows(ri, rec.shadowCastingMode != "shadowsOnly")
+                }
+                for (ie in rec.instanceEntities) {
+                    if (rm.hasComponent(ie)) {
+                        val ri = rm.getInstance(ie)
+                        rm.setCastShadows(ri, rec.shadowCastingMode != "off")
+                    }
+                }
+            }
+            if ("renderOrder" in flags) {
+                rec.renderOrder = spec.optDouble("renderOrder", 0.0)
+                val p = filamentRenderPriority(rec.renderOrder)
+                val rm = host.engine.renderableManager
+                if (rm.hasComponent(rec.entity)) {
+                    rm.setPriority(rm.getInstance(rec.entity), p)
+                }
+                for (ie in rec.instanceEntities) {
+                    if (rm.hasComponent(ie)) {
+                        rm.setPriority(rm.getInstance(ie), p)
+                    }
+                }
             }
             // `skin` is a node member, not a component — update the
             // binding BEFORE a components re-decode so decodeMesh's
