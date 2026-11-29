@@ -100,9 +100,9 @@ object RenderTargets {
 
     /**
      * One camera node's decoded projection props — retained for every
-     * camera node so view cameras build their own projections. Defaults
-     * mirror the view camera's (60° vertical fov, 0.05/1000 clip planes,
-     * orthoScale 1.0 = SCNCamera's orthographicScale default).
+     * camera node so view cameras build their own projections. Supports
+     * the full `flutter_scene 0.25` orthographic camera schema while
+     * keeping legacy `orthoScale` / `orthographicScale` as a fallback.
      */
     class CameraSpec(
         fovDeg: Double = 60.0,
@@ -110,18 +110,110 @@ object RenderTargets {
         val far: Double = 1000.0,
         val ortho: Boolean = false,
         val orthoScale: Double = 1.0,
+        val orthoNear: Double = 0.0,
+        val orthoFar: Double = 1000.0,
+        val orthoSize: String = "height",
+        val orthoWidth: Double = 10.0,
+        val orthoHeight: Double = 10.0,
+        val orthoPixelsPerUnit: Double = 32.0,
+        val orthoZoom: Double = 1.0,
+        val orthoOffsetX: Double = 0.0,
+        val orthoOffsetY: Double = 0.0,
+        val usesLegacyOrthoScale: Boolean = false,
     ) {
         val fov = AnimatedProperty(floatArrayOf(Math.toRadians(fovDeg).toFloat()))
         val fovDeg: Double get() = Math.toDegrees(fov.effective[0].toDouble())
 
-        /** Projects [cam] for [aspect] (target or viewport w/h). */
-        fun applyTo(cam: Camera, aspect: Double) {
-            if (ortho) {
+        /**
+         * Computes `[left, right, bottom, top, nearPlane, farPlane]` for
+         * orthographic projection given [aspect] and optional pixel viewport
+         * dimensions + [density] (needed for `pixelsPerUnit`).
+         */
+        fun computeOrthoBounds(
+            aspect: Double,
+            viewportW: Int = 0,
+            viewportH: Int = 0,
+            density: Float = 1f,
+        ): DoubleArray {
+            val safeAspect = if (aspect > 1e-6) aspect else 1.0
+            if (usesLegacyOrthoScale) {
                 val halfH = orthoScale
-                val halfW = halfH * aspect
+                val halfW = halfH * safeAspect
+                val safeFar = if (far > near + 1e-4) far else near + 1.0
+                return doubleArrayOf(-halfW, halfW, -halfH, halfH, near, safeFar)
+            }
+            val zoom = orthoZoom.coerceAtLeast(1e-6)
+            val w = orthoWidth.coerceAtLeast(1e-6)
+            val h = orthoHeight.coerceAtLeast(1e-6)
+            val halfW: Double
+            val halfH: Double
+            when (orthoSize) {
+                "width" -> {
+                    halfW = (w * 0.5) / zoom
+                    halfH = halfW / safeAspect
+                }
+                "contain" -> {
+                    val refAspect = w / h
+                    if (safeAspect >= refAspect) {
+                        halfH = (h * 0.5) / zoom
+                        halfW = halfH * safeAspect
+                    } else {
+                        halfW = (w * 0.5) / zoom
+                        halfH = halfW / safeAspect
+                    }
+                }
+                "cover" -> {
+                    val refAspect = w / h
+                    if (safeAspect >= refAspect) {
+                        halfW = (w * 0.5) / zoom
+                        halfH = halfW / safeAspect
+                    } else {
+                        halfH = (h * 0.5) / zoom
+                        halfW = halfH * safeAspect
+                    }
+                }
+                "stretch" -> {
+                    halfW = (w * 0.5) / zoom
+                    halfH = (h * 0.5) / zoom
+                }
+                "pixelsPerUnit" -> {
+                    val ppu = orthoPixelsPerUnit.coerceAtLeast(1e-6)
+                    val d = density.toDouble().coerceAtLeast(1e-3)
+                    val lw = if (viewportW > 0) viewportW / d else 1000.0 * safeAspect
+                    val lh = if (viewportH > 0) viewportH / d else 1000.0
+                    halfW = (lw / ppu) * 0.5 / zoom
+                    halfH = (lh / ppu) * 0.5 / zoom
+                }
+                else -> {
+                    // "height" (default)
+                    halfH = (h * 0.5) / zoom
+                    halfW = halfH * safeAspect
+                }
+            }
+            val safeFar = if (orthoFar > orthoNear + 1e-4) orthoFar else orthoNear + 1.0
+            return doubleArrayOf(
+                -halfW + orthoOffsetX,
+                halfW + orthoOffsetX,
+                -halfH + orthoOffsetY,
+                halfH + orthoOffsetY,
+                orthoNear,
+                safeFar,
+            )
+        }
+
+        /** Projects [cam] for [aspect] (target or viewport w/h). */
+        fun applyTo(
+            cam: Camera,
+            aspect: Double,
+            viewportW: Int = 0,
+            viewportH: Int = 0,
+            density: Float = 1f,
+        ) {
+            if (ortho) {
+                val b = computeOrthoBounds(aspect, viewportW, viewportH, density)
                 cam.setProjection(
                     Camera.Projection.ORTHO,
-                    -halfW, halfW, -halfH, halfH, near, far
+                    b[0], b[1], b[2], b[3], b[4], b[5]
                 )
             } else {
                 cam.setProjection(
@@ -133,16 +225,47 @@ object RenderTargets {
         companion object {
             val DEFAULT = CameraSpec()
 
+            private fun parseVec2(v: Any?): Pair<Double, Double> {
+                val o = v as? JSONObject ?: return 0.0 to 0.0
+                val arr = o.optJSONArray("v2") ?: return 0.0 to 0.0
+                if (arr.length() < 2) return 0.0 to 0.0
+                return arr.optDouble(0, 0.0) to arr.optDouble(1, 0.0)
+            }
+
             /** The same tagged fields applyCameraProps reads. */
-            fun parse(p: JSONObject): CameraSpec = CameraSpec(
-                fovDeg = (p.tag("fovRadiansY").d3Double()
-                    ?: (60.0 * Math.PI / 180.0)) * 180.0 / Math.PI,
-                near = p.tag("near").d3Double() ?: 0.05,
-                far = p.tag("far").d3Double() ?: 1000.0,
-                ortho = p.tag("projection").d3String() == "orthographic",
-                orthoScale = p.tag("orthoScale").d3Double()
-                    ?: p.tag("orthographicScale").d3Double() ?: 1.0,
-            )
+            fun parse(p: JSONObject): CameraSpec {
+                val has025Ortho = p.has("orthographicSize") ||
+                    p.has("orthographicWidth") ||
+                    p.has("orthographicHeight") ||
+                    p.has("orthographicNear") ||
+                    p.has("orthographicFar") ||
+                    p.has("orthographicPixelsPerUnit") ||
+                    p.has("orthographicZoom") ||
+                    p.has("orthographicOffset")
+                val legacyScale = p.tag("orthoScale").d3Double()
+                    ?: p.tag("orthographicScale").d3Double()
+                val (ox, oy) = parseVec2(p.opt("orthographicOffset"))
+                return CameraSpec(
+                    fovDeg = (p.tag("fovRadiansY").d3Double()
+                        ?: (60.0 * Math.PI / 180.0)) * 180.0 / Math.PI,
+                    near = p.tag("near").d3Double() ?: 0.05,
+                    far = p.tag("far").d3Double() ?: 1000.0,
+                    ortho = p.tag("projection").d3String() == "orthographic",
+                    orthoScale = legacyScale ?: 1.0,
+                    orthoNear = p.tag("orthographicNear").d3Double() ?: 0.0,
+                    orthoFar = p.tag("orthographicFar").d3Double()
+                        ?: p.tag("far").d3Double() ?: 1000.0,
+                    orthoSize = p.tag("orthographicSize").d3String() ?: "height",
+                    orthoWidth = p.tag("orthographicWidth").d3Double() ?: 10.0,
+                    orthoHeight = p.tag("orthographicHeight").d3Double() ?: 10.0,
+                    orthoPixelsPerUnit =
+                        p.tag("orthographicPixelsPerUnit").d3Double() ?: 32.0,
+                    orthoZoom = p.tag("orthographicZoom").d3Double() ?: 1.0,
+                    orthoOffsetX = ox,
+                    orthoOffsetY = oy,
+                    usesLegacyOrthoScale = !has025Ortho && legacyScale != null,
+                )
+            }
         }
     }
 

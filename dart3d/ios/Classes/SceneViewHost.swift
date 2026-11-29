@@ -2135,6 +2135,7 @@ final class SceneViewHost: SCNView {
     /// `addNode` on a live id degrades to.
     private static let nodeUpdateFlags: Set<String> =
         ["transform", "name", "layers", "visible",
+         "shadowCasting", "renderOrder",
          "reparented", "components", "skin"]
 
     /// Applies `flags`-selected fields of `spec` onto a live node.
@@ -2157,6 +2158,12 @@ final class SceneViewHost: SCNView {
         // flagged-but-absent means the default (mask 1, visible).
         if flags.contains("layers") {
             node.categoryBitMask = (spec["layers"] as? Int) ?? 1
+        }
+        if flags.contains("shadowCasting") || flags.contains("renderOrder") {
+            let shadowMode = (spec["shadowCasting"] as? String) ?? "on"
+            let renderOrder = (spec["renderOrder"] as? NSNumber)?.doubleValue ?? 0.0
+            FsceneRealizer.Context.applyNodeRenderProps(
+                node, shadowMode: shadowMode, renderOrder: renderOrder)
         }
         if flags.contains("visible") {
             node.isHidden = (spec["visible"] as? Bool) == false

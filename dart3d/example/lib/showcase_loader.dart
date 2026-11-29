@@ -171,6 +171,15 @@ const showcaseItems = [
     cameraDir: (0.0, 0.25, 1.0),
     frameMargin: 1.15,
   ),
+  ShowcaseItem(
+    'parity025',
+    kBuiltinParity025Key,
+    'Point shadows · shadowCasting modes · renderOrder · ortho camera',
+    title: '0.25 Shadows, Ortho & Order',
+    category: 'Materials & Sky',
+    cameraDir: (0.0, 0.48, 1.0),
+    frameMargin: 1.15,
+  ),
 ];
 
 /// The synthetic asset key for the W21 materials conformance scene —
@@ -202,6 +211,11 @@ const String kBuiltinW17SkyKey = 'builtin:w17';
 /// The synthetic asset key for the W19 character controller verification
 /// scene — builds [buildW19CharacterDocument].
 const String kBuiltinW19CharacterKey = 'builtin:w19';
+
+/// The synthetic asset key for the `flutter_scene 0.25` parity showcase:
+/// point-light shadows, `shadowCastingMode` (`on`/`off`), explicit
+/// `renderOrder`, and live Perspective ↔ 0.25 Orthographic toggle.
+const String kBuiltinParity025Key = 'builtin:parity025';
 
 const String _kBootW17Mode = String.fromEnvironment(
   'DART3D_W17_MODE',
@@ -261,6 +275,8 @@ ShowcaseScene? loadShowcaseScene(
       doc = buildW17SkyDocument(mode: _kBootW17Mode);
     } else if (item.assetKey == kBuiltinW19CharacterKey) {
       doc = buildW19CharacterDocument();
+    } else if (item.assetKey == kBuiltinParity025Key) {
+      doc = buildParity025Document();
     } else {
       final bytes = bytesOf(item.assetKey);
       if (bytes == null) {
@@ -1776,5 +1792,245 @@ SceneDocument buildW19CharacterDocument() {
     root: true,
   );
 
+  return doc;
+}
+
+/// Builds the `flutter_scene 0.25` parity showcase:
+/// - Central warm `pointLight` (`castsShadow: true`, `shadowMapResolution: 512`)
+///   casting radial shadows from surrounding pillars & a shadow-casting sphere
+/// - Right sphere with `shadowCastingMode: 'off'` (no shadow)
+/// - Overlapping translucent cards ordered via `renderOrder` (`-2` vs `+2`)
+SceneDocument buildParity025Document() {
+  final doc = SceneDocument();
+
+  LocalId mat(
+    ColorValue color, {
+    double roughness = 0.45,
+    double metallic = 0.0,
+    String alphaMode = 'opaque',
+    bool unlit = false,
+  }) => doc
+      .addResource(
+        MaterialResource(
+          doc.newId(),
+          type: unlit ? 'unlit' : 'lit',
+          properties: {
+            'baseColor': color,
+            if (!unlit) 'roughness': DoubleValue(roughness),
+            if (!unlit) 'metallic': DoubleValue(metallic),
+            if (alphaMode != 'opaque') 'alphaMode': StringValue(alphaMode),
+          },
+        ),
+      )
+      .id;
+
+  final floorGeo = doc
+      .addResource(
+        GeometryResource(
+          doc.newId(),
+          procedural: PlaneGeometrySpec(width: 14, depth: 14),
+        ),
+      )
+      .id;
+  final sphereGeo = doc
+      .addResource(
+        GeometryResource(
+          doc.newId(),
+          procedural: SphereGeometrySpec(radius: 0.72, segments: 24, rings: 16),
+        ),
+      )
+      .id;
+  final pillarGeo = doc
+      .addResource(
+        GeometryResource(
+          doc.newId(),
+          procedural: CuboidGeometrySpec(extents: Vector3(0.45, 1.3, 0.45)),
+        ),
+      )
+      .id;
+  final cardGeo = doc
+      .addResource(
+        GeometryResource(
+          doc.newId(),
+          procedural: CuboidGeometrySpec(extents: Vector3(0.9, 0.9, 0.04)),
+        ),
+      )
+      .id;
+  final bulbGeo = doc
+      .addResource(
+        GeometryResource(
+          doc.newId(),
+          procedural: SphereGeometrySpec(radius: 0.2, segments: 16, rings: 12),
+        ),
+      )
+      .id;
+
+  final floorMat = mat(const ColorValue(0.24, 0.27, 0.32, 1), roughness: 0.78);
+  final castOnMat = mat(
+    const ColorValue(0.22, 0.78, 0.95, 1),
+    roughness: 0.25,
+    metallic: 0.2,
+  );
+  final castOffMat = mat(
+    const ColorValue(0.95, 0.56, 0.24, 1),
+    roughness: 0.28,
+    metallic: 0.15,
+  );
+  final pillarMat = mat(const ColorValue(0.75, 0.78, 0.84, 1), roughness: 0.45);
+  final bulbMat = mat(const ColorValue(1.0, 0.92, 0.72, 1), unlit: true);
+  final cardBackMat = mat(
+    const ColorValue(0.15, 0.55, 0.98, 0.65),
+    alphaMode: 'blend',
+    unlit: true,
+  );
+  final cardFrontMat = mat(
+    const ColorValue(0.64, 0.92, 0.35, 0.75),
+    alphaMode: 'blend',
+    unlit: true,
+  );
+
+  doc.createNode(
+    name: 'parity.floor',
+    transform: TrsTransform(translation: Vector3(0, 0, 0)),
+    components: [
+      ComponentSpec(
+        'mesh',
+        properties: {
+          'geometry': ResourceRefValue(floorGeo),
+          'material': ResourceRefValue(floorMat),
+        },
+      ),
+    ],
+    root: true,
+  );
+
+  doc.createNode(
+    name: 'parity.sphere.castOn',
+    transform: TrsTransform(translation: Vector3(-2.1, 0.72, 0.4)),
+    components: [
+      ComponentSpec(
+        'mesh',
+        properties: {
+          'geometry': ResourceRefValue(sphereGeo),
+          'material': ResourceRefValue(castOnMat),
+        },
+      ),
+    ],
+    root: true,
+  ).shadowCastingMode = 'on';
+
+  doc.createNode(
+    name: 'parity.sphere.castOff',
+    transform: TrsTransform(translation: Vector3(2.1, 0.72, 0.4)),
+    components: [
+      ComponentSpec(
+        'mesh',
+        properties: {
+          'geometry': ResourceRefValue(sphereGeo),
+          'material': ResourceRefValue(castOffMat),
+        },
+      ),
+    ],
+    root: true,
+  ).shadowCastingMode = 'off';
+
+  for (final (i, pos) in [
+    Vector3(-2.0, 1.3, -2.0),
+    Vector3(2.0, 1.3, -2.0),
+  ].indexed) {
+    doc.createNode(
+      name: 'parity.pillar.$i',
+      transform: TrsTransform(translation: pos),
+      components: [
+        ComponentSpec(
+          'mesh',
+          properties: {
+            'geometry': ResourceRefValue(pillarGeo),
+            'material': ResourceRefValue(pillarMat),
+          },
+        ),
+      ],
+      root: true,
+    );
+  }
+
+  doc.createNode(
+    name: 'parity.card.back',
+    transform: TrsTransform(translation: Vector3(-0.35, 1.1, 2.2)),
+    components: [
+      ComponentSpec(
+        'mesh',
+        properties: {
+          'geometry': ResourceRefValue(cardGeo),
+          'material': ResourceRefValue(cardBackMat),
+        },
+      ),
+    ],
+    root: true,
+  )
+    ..renderOrder = -2
+    ..shadowCastingMode = 'off';
+  doc.createNode(
+    name: 'parity.card.front',
+    transform: TrsTransform(translation: Vector3(0.35, 1.1, 2.15)),
+    components: [
+      ComponentSpec(
+        'mesh',
+        properties: {
+          'geometry': ResourceRefValue(cardGeo),
+          'material': ResourceRefValue(cardFrontMat),
+        },
+      ),
+    ],
+    root: true,
+  )
+    ..renderOrder = 2
+    ..shadowCastingMode = 'off';
+
+  doc.createNode(
+    name: 'parity.pointLight',
+    transform: TrsTransform(translation: Vector3(0, 2.3, -0.3)),
+    components: [
+      ComponentSpec(
+        'pointLight',
+        properties: {
+          'color': const ColorValue(1.0, 0.94, 0.82, 1.0),
+          'intensity': const DoubleValue(28.0),
+          'range': const DoubleValue(24.0),
+          'castsShadow': const BoolValue(true),
+          'shadowMapResolution': const DoubleValue(512),
+          'shadowSoftness': const DoubleValue(1.5),
+          'shadowDepthBias': const DoubleValue(0.01),
+        },
+      ),
+      ComponentSpec(
+        'mesh',
+        properties: {
+          'geometry': ResourceRefValue(bulbGeo),
+          'material': ResourceRefValue(bulbMat),
+        },
+      ),
+    ],
+    root: true,
+  ).shadowCastingMode = 'off';
+
+  final env = doc.addResource(
+    EnvironmentResource(
+      doc.newId(),
+      environment: const StudioEnvironment(),
+      environmentIntensity: 0.25,
+      exposure: 1.0,
+      toneMapping: 'pbrNeutral',
+      skybox: SkyboxSpec(
+        GradientSkySpec(
+          zenithColor: Vector3(0.04, 0.06, 0.1),
+          horizonColor: Vector3(0.09, 0.11, 0.16),
+          groundColor: Vector3(0.03, 0.04, 0.06),
+          sunColor: Vector3.zero(),
+        ),
+      ),
+    ),
+  );
+  doc.stage.environmentRef = env.id;
   return doc;
 }

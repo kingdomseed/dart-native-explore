@@ -132,6 +132,43 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
     '1' || 'true' => true,
     _ => false,
   };
+  bool _parityOrtho = false;
+
+  void _toggleParityProjection() {
+    final scene = _scene;
+    final camId = _cameraNode;
+    if (scene == null || camId == null) return;
+    final doc = scene.document;
+    final camNode = doc.nodes[camId];
+    if (camNode == null) return;
+    final next = !_parityOrtho;
+    final idx = camNode.components.indexWhere((c) => c.type == 'camera');
+    if (idx < 0) return;
+    camNode.components[idx] = next
+        ? ComponentSpec(
+            'camera',
+            properties: {
+              'projection': const StringValue('orthographic'),
+              'orthographicSize': const StringValue('contain'),
+              'orthographicWidth': const DoubleValue(8.0),
+              'orthographicHeight': const DoubleValue(8.0),
+              'orthographicNear': const DoubleValue(-20.0),
+              'orthographicFar': const DoubleValue(100.0),
+              'orthographicZoom': const DoubleValue(1.0),
+            },
+          )
+        : ComponentSpec(
+            'camera',
+            properties: {
+              'projection': const StringValue('perspective'),
+              'fovRadiansY': const DoubleValue(pi / 3),
+              'near': const DoubleValue(0.05),
+              'far': const DoubleValue(200.0),
+            },
+          );
+    _controller.loadDocument(doc);
+    setState(() => _parityOrtho = next);
+  }
 
   void _selectScene(int next) {
     if (next < 0 || next >= _items.length || next == _index) return;
@@ -1368,6 +1405,7 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
     final item = _items[_index];
     final isU1 = item.assetKey == kBuiltinU1Key;
     final isW17 = item.assetKey == kBuiltinW17SkyKey;
+    final isParity025 = item.assetKey == kBuiltinParity025Key;
     final padding = MediaQuery.of(context).padding;
     final size = MediaQuery.of(context).size;
     final landscape = size.width >= size.height;
@@ -1590,6 +1628,32 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
                               ),
                               child: Text(
                                 'Sky Preset: ${_kW17ModeSequence[_w17ModeIndex]}',
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFFA1EA5A),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (isParity025) ...[
+                          const SizedBox(height: 6),
+                          GestureDetector(
+                            onTap: _toggleParityProjection,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0x26A1EA5A),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Text(
+                                'Projection: ${_parityOrtho ? 'Orthographic (0.25)' : 'Perspective'}',
                                 textAlign: TextAlign.center,
                                 maxLines: 1,
                                 style: const TextStyle(

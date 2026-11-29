@@ -29,6 +29,7 @@ data class StageEffects(
     val globalIllumination: GlobalIllumination = GlobalIllumination(),
     val temporalAntiAliasing: TemporalAntiAliasing =
         TemporalAntiAliasing(),
+    val smaa: Smaa = Smaa(),
     val fog: Fog = Fog(),
     val godRays: GodRays = GodRays(),
     val depthOfField: DepthOfField = DepthOfField(),
@@ -274,28 +275,47 @@ data class StageEffects(
 
     data class TemporalAntiAliasing(
         val enabled: Boolean = false,
-        val minimumCurrentWeight: Double = 0.1,
-        val varianceGamma: Double = 1.0,
-        val sharpness: Double = 0.0,
-        val jitterSequenceLength: Int = 16,
-        val jitterScale: Double = 1.0,
-        val objectMotion: Boolean = true,
-        val skinnedMotion: Boolean = true,
+        val minimumCurrentWeight: Double = 0.15,
+        val varianceGamma: Double = 1.2,
+        val sharpness: Double = 0.15,
+        val jitterSequenceLength: Int = 11,
+        val jitterScale: Double = 0.46,
+        val objectMotion: Boolean = false,
+        val skinnedMotion: Boolean = false,
     ) {
         companion object {
             fun decode(o: JSONObject?) = TemporalAntiAliasing(
                 enabled = o?.optBoolean("enabled") ?: false,
                 minimumCurrentWeight =
-                    o?.optDouble("minimumCurrentWeight", 0.1) ?: 0.1,
-                varianceGamma = o?.optDouble("varianceGamma", 1.0) ?: 1.0,
-                sharpness = o?.optDouble("sharpness", 0.0) ?: 0.0,
+                    o?.optDouble("minimumCurrentWeight", 0.15) ?: 0.15,
+                varianceGamma = o?.optDouble("varianceGamma", 1.2) ?: 1.2,
+                sharpness = o?.optDouble("sharpness", 0.15) ?: 0.15,
                 jitterSequenceLength =
-                    o?.optInt("jitterSequenceLength", 16) ?: 16,
-                jitterScale = o?.optDouble("jitterScale", 1.0) ?: 1.0,
-                objectMotion = o?.optBoolean("objectMotion", true)
-                    ?: true,
-                skinnedMotion = o?.optBoolean("skinnedMotion", true)
-                    ?: true,
+                    o?.optInt("jitterSequenceLength", 11) ?: 11,
+                jitterScale = o?.optDouble("jitterScale", 0.46) ?: 0.46,
+                objectMotion = o?.optBoolean("objectMotion", false)
+                    ?: false,
+                skinnedMotion = o?.optBoolean("skinnedMotion", false)
+                    ?: false,
+            )
+        }
+    }
+
+    data class Smaa(
+        val enabled: Boolean = false,
+        val threshold: Double = 0.1,
+        val maxSearchSteps: Int = 16,
+        val maxDiagonalSearchSteps: Int = 8,
+        val cornerRounding: Int = 25,
+    ) {
+        companion object {
+            fun decode(o: JSONObject?) = Smaa(
+                enabled = o?.optBoolean("enabled") ?: false,
+                threshold = o?.optDouble("threshold", 0.1) ?: 0.1,
+                maxSearchSteps = o?.optInt("maxSearchSteps", 16) ?: 16,
+                maxDiagonalSearchSteps =
+                    o?.optInt("maxDiagonalSearchSteps", 8) ?: 8,
+                cornerRounding = o?.optInt("cornerRounding", 25) ?: 25,
             )
         }
     }
@@ -451,6 +471,7 @@ data class StageEffects(
                     obj.optJSONObject("globalIllumination")),
                 temporalAntiAliasing = TemporalAntiAliasing.decode(
                     obj.optJSONObject("temporalAntiAliasing")),
+                smaa = Smaa.decode(obj.optJSONObject("smaa")),
                 fog = Fog.decode(obj.optJSONObject("fog")),
                 godRays = GodRays.decode(obj.optJSONObject("godRays")),
                 depthOfField =

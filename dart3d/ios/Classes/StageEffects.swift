@@ -230,25 +230,42 @@ struct StageEffects {
 
     struct TemporalAntiAliasing {
         var enabled = false
-        var minimumCurrentWeight = 0.1
-        var varianceGamma = 1.0
-        var sharpness = 0.0
-        var jitterSequenceLength = 16
-        var jitterScale = 1.0
-        var objectMotion = true
-        var skinnedMotion = true
+        var minimumCurrentWeight = 0.15
+        var varianceGamma = 1.2
+        var sharpness = 0.15
+        var jitterSequenceLength = 11
+        var jitterScale = 0.46
+        var objectMotion = false
+        var skinnedMotion = false
 
         init(_ m: [String: Any]? = nil) {
             let m = m ?? [:]
             enabled = fxBool(m["enabled"], false)
             minimumCurrentWeight =
-                fxNum(m["minimumCurrentWeight"], 0.1)
-            varianceGamma = fxNum(m["varianceGamma"], 1.0)
-            sharpness = fxNum(m["sharpness"], 0.0)
-            jitterSequenceLength = fxInt(m["jitterSequenceLength"], 16)
-            jitterScale = fxNum(m["jitterScale"], 1.0)
-            objectMotion = fxBool(m["objectMotion"], true)
-            skinnedMotion = fxBool(m["skinnedMotion"], true)
+                fxNum(m["minimumCurrentWeight"], 0.15)
+            varianceGamma = fxNum(m["varianceGamma"], 1.2)
+            sharpness = fxNum(m["sharpness"], 0.15)
+            jitterSequenceLength = fxInt(m["jitterSequenceLength"], 11)
+            jitterScale = fxNum(m["jitterScale"], 0.46)
+            objectMotion = fxBool(m["objectMotion"], false)
+            skinnedMotion = fxBool(m["skinnedMotion"], false)
+        }
+    }
+
+    struct Smaa {
+        var enabled = false
+        var threshold = 0.1
+        var maxSearchSteps = 16
+        var maxDiagonalSearchSteps = 8
+        var cornerRounding = 25
+
+        init(_ m: [String: Any]? = nil) {
+            let m = m ?? [:]
+            enabled = fxBool(m["enabled"], false)
+            threshold = fxNum(m["threshold"], 0.1)
+            maxSearchSteps = fxInt(m["maxSearchSteps"], 16)
+            maxDiagonalSearchSteps = fxInt(m["maxDiagonalSearchSteps"], 8)
+            cornerRounding = fxInt(m["cornerRounding"], 25)
         }
     }
 
@@ -370,6 +387,7 @@ struct StageEffects {
     var screenSpaceReflections = ScreenSpaceReflections()
     var globalIllumination = GlobalIllumination()
     var temporalAntiAliasing = TemporalAntiAliasing()
+    var smaa = Smaa()
     var fog = Fog()
     var godRays = GodRays()
     var depthOfField = DepthOfField()
@@ -397,6 +415,7 @@ struct StageEffects {
             dict["globalIllumination"] as? [String: Any])
         fx.temporalAntiAliasing = TemporalAntiAliasing(
             dict["temporalAntiAliasing"] as? [String: Any])
+        fx.smaa = Smaa(dict["smaa"] as? [String: Any])
         fx.fog = Fog(dict["fog"] as? [String: Any])
         fx.godRays = GodRays(dict["godRays"] as? [String: Any])
         fx.depthOfField =
