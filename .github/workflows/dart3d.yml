@@ -108,9 +108,12 @@ jobs:
           JAVA_HOME: ${{ env.JAVA_HOME }}
         run: |
           dn config --jdk-dir "$JAVA_HOME"
-          dn plugin build --out dist
-          ls -lh dist/
-          TAR=$(ls dist/*.tar.gz | head -n 1)
+          if [ -d /Applications/Xcode_26.3.0.app/Contents/Developer ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.0.app/Contents/Developer
+          fi
+          dn plugin build --out "$PWD/dist"
+          ls -lh "$PWD/dist/"
+          TAR=$(ls "$PWD"/dist/*.tar.gz | head -n 1)
           tar -tzf "$TAR" | grep -q '\.xcframework'
           tar -tzf "$TAR" | grep -q '\.aar'
           echo "Verified iOS .xcframework and Android .aar in $TAR"
