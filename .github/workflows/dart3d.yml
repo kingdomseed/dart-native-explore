@@ -113,7 +113,7 @@ jobs:
           fi
           dn plugin build --out "$PWD/dist"
           ls -lh "$PWD/dist/"
-          TAR=$(ls "$PWD"/dist/*.tar.gz | head -n 1)
+          TAR=$(ls "$PWD"/dist/*.tar.gz | grep -v -- '-source\.tar\.gz$' | head -n 1)
           tar -tzf "$TAR" | grep -q '\.xcframework'
           tar -tzf "$TAR" | grep -q '\.aar'
           echo "Verified iOS .xcframework and Android .aar in $TAR"
