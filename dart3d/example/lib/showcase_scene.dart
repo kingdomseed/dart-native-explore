@@ -15,6 +15,7 @@ import 'package:dartnative/dartnative.dart';
 import 'package:vector_math/vector_math.dart';
 
 import 'showcase_loader.dart';
+import 'showcase_sheets.dart';
 
 /// Boot override for the U1 camera-controller pose (`orbit1..3`,
 /// `fly1..3`, `follow1..3`).
@@ -1111,124 +1112,11 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
   }
 
   void _showScenePickerSheet() {
-    final grouped = <String, List<(int, ShowcaseItem)>>{};
-    for (var i = 0; i < _items.length; i++) {
-      final it = _items[i];
-      grouped.putIfAbsent(it.category, () => []).add((i, it));
-    }
-    showModalBottomSheet<void>(
+    showShowcaseScenePickerSheet(
       context: context,
-      showDragHandle: true,
-      backgroundColor: const Color(0xFF11161C),
-      builder: (sheetContext) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '3D Scenes',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFFEFF2F5),
-                ),
-              ),
-              const SizedBox(height: 10),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 420),
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (final entry in grouped.entries) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8, bottom: 6),
-                          child: Text(
-                            entry.key.toUpperCase(),
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 1.0,
-                              color: Color(0xFF8B949E),
-                            ),
-                          ),
-                        ),
-                        for (final (idx, item) in entry.value)
-                          GestureDetector(
-                            onTap: () {
-                              Navigator.pop(sheetContext);
-                              _selectScene(idx);
-                            },
-                            child: Container(
-                              margin: const EdgeInsets.only(bottom: 6),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: idx == _index
-                                    ? const Color(0x28A1EA5A)
-                                    : const Color(0xFF1A222B),
-                                borderRadius: BorderRadius.circular(12),
-                                border: idx == _index
-                                    ? Border.all(
-                                        color: const Color(0x88A1EA5A),
-                                      )
-                                    : null,
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          item.displayTitle,
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w600,
-                                            color: idx == _index
-                                                ? const Color(0xFFA1EA5A)
-                                                : const Color(0xFFEFF2F5),
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          item.note,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 12,
-                                            color: Color(0xFF8B949E),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  if (idx == _index) ...[
-                                    const SizedBox(width: 8),
-                                    const Icon(
-                                      CupertinoIcons.checkmark,
-                                      size: 16,
-                                      color: Color(0xFFA1EA5A),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
+      items: _items,
+      selectedIndex: _index,
+      onSelect: _selectScene,
     );
   }
 
@@ -1236,225 +1124,22 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
     final item = _items[_index];
     final isU1 = item.assetKey == kBuiltinU1Key;
     final isW17 = item.assetKey == kBuiltinW17SkyKey;
-    showModalBottomSheet<void>(
+    showShowcaseOptionsSheet(
       context: context,
-      showDragHandle: true,
-      backgroundColor: const Color(0xFF11161C),
-      builder: (sheetContext) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Renderer Options',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFFEFF2F5),
-                ),
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                'QUALITY TIER',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.0,
-                  color: Color(0xFF8B949E),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  for (final tier in <(String, SceneQuality?)>[
-                    ('Auto', null),
-                    ('Low', SceneQuality.low),
-                    ('Med', SceneQuality.medium),
-                    ('High', SceneQuality.high),
-                  ])
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: GestureDetector(
-                          onTap: () {
-                            setState(() => _quality = tier.$2);
-                            Navigator.pop(sheetContext);
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                            decoration: BoxDecoration(
-                              color: _quality == tier.$2
-                                  ? const Color(0x33A1EA5A)
-                                  : const Color(0xFF1A222B),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Center(
-                              child: Text(
-                                tier.$1,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: _quality == tier.$2
-                                      ? const Color(0xFFA1EA5A)
-                                      : const Color(0xFFEFF2F5),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'Performance Stats HUD',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        color: Color(0xFFEFF2F5),
-                      ),
-                    ),
-                  ),
-                  Button(
-                    onPressed: () {
-                      setState(() => _showStats = !_showStats);
-                      Navigator.pop(sheetContext);
-                    },
-                    shape: const StadiumBorder(),
-                    color: _showStats
-                        ? const Color(0xFFA1EA5A)
-                        : const Color(0xFF26303B),
-                    foregroundColor: _showStats
-                        ? const Color(0xFF121F05)
-                        : const Color(0xFFEFF2F5),
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
-                    ),
-                    child: Text(_showStats ? 'On' : 'Off'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'SURFACE DEBUG VIEW',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.0,
-                  color: Color(0xFF8B949E),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final entry in <(String, SceneDebugView)>[
-                    ('Off', SceneDebugView.none),
-                    ('Normals', SceneDebugView.normals),
-                    ('UV', SceneDebugView.uv),
-                    ('Depth', SceneDebugView.depth),
-                    ('Wireframe', SceneDebugView.wireframe),
-                  ])
-                    GestureDetector(
-                      onTap: () {
-                        _setDebugView(entry.$2);
-                        Navigator.pop(sheetContext);
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _debugView == entry.$2
-                              ? const Color(0x33A1EA5A)
-                              : const Color(0xFF1A222B),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          entry.$1,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: _debugView == entry.$2
-                                ? const Color(0xFFA1EA5A)
-                                : const Color(0xFFEFF2F5),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              if (isU1 || isW17 || _anims.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    if (isU1)
-                      Expanded(
-                        child: Button(
-                          onPressed: () {
-                            Navigator.pop(sheetContext);
-                            _cycleU1Pose();
-                          },
-                          shape: const StadiumBorder(),
-                          color: const Color(0xFF1A222B),
-                          foregroundColor: const Color(0xFFEFF2F5),
-                          fontSize: 13,
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          child: Text(
-                            'Next Camera (${_kU1PoseSequence[_u1PoseIndex]})',
-                          ),
-                        ),
-                      ),
-                    if (isW17)
-                      Expanded(
-                        child: Button(
-                          onPressed: () {
-                            Navigator.pop(sheetContext);
-                            _cycleW17Mode();
-                          },
-                          shape: const StadiumBorder(),
-                          color: const Color(0xFF1A222B),
-                          foregroundColor: const Color(0xFFEFF2F5),
-                          fontSize: 13,
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          child: Text(
-                            'Next Sky (${_kW17ModeSequence[_w17ModeIndex]})',
-                          ),
-                        ),
-                      ),
-                    if (_anims.isNotEmpty)
-                      Expanded(
-                        child: Button(
-                          onPressed: () {
-                            Navigator.pop(sheetContext);
-                            _cycleAnim();
-                          },
-                          shape: const StadiumBorder(),
-                          color: const Color(0xFF1A222B),
-                          foregroundColor: const Color(0xFFEFF2F5),
-                          fontSize: 13,
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          child: Text('Next Clip (${_anims[_animIndex].name})'),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        );
-      },
+      quality: _quality,
+      showStats: _showStats,
+      debugView: _debugView,
+      onSelectQuality: (q) => setState(() => _quality = q),
+      onToggleStats: () => setState(() => _showStats = !_showStats),
+      onSelectDebugView: _setDebugView,
+      u1ActionLabel: isU1 ? 'Next Camera (${_kU1PoseSequence[_u1PoseIndex]})' : null,
+      onCycleU1: isU1 ? _cycleU1Pose : null,
+      w17ActionLabel: isW17 ? 'Next Sky (${_kW17ModeSequence[_w17ModeIndex]})' : null,
+      onCycleW17: isW17 ? _cycleW17Mode : null,
+      animActionLabel: _anims.isNotEmpty
+          ? 'Next Clip (${_anims[_animIndex].name})'
+          : null,
+      onCycleAnim: _anims.isNotEmpty ? _cycleAnim : null,
     );
   }
 
