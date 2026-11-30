@@ -1,285 +1,184 @@
-# DartNative 3D
+# dart3d
 
-> Package: `dart3d` · a community plugin for [DartNative](https://dartnative.com).
-> Not affiliated with or endorsed by Presence Network / DartNative;
-> "DartNative" and the DartNative logo belong to their respective owners.
+> Community 3D scene plugin for [DartNative](https://dartnative.com). Not affiliated with or endorsed by Presence Network or DartNative.
 
-A general-purpose 3D scene plugin for DartNative applications. Apps
-describe scenes as `.fscene` documents — the same engine-agnostic
-document model upstream `package:scene` (flutter_scene) uses — and
-dart3d renders them with fully native renderers:
+`dart3d` renders right-handed `.fscene` format-6 scene documents in DartNative apps using native 3D stacks on each platform.
 
-- **iOS:** SceneKit on Metal.
-- **Android:** Filament for rendering, Jolt Physics through JNI.
+- **iOS.** SceneKit on Metal (minimum iOS 15.0).
+- **Android.** Filament 1.77.3 on Vulkan or OpenGL ES 3.2 with Jolt Physics over JNI (minimum Android API 26).
 
-There is no Flutter widget tree on the 3D path and no game-engine
-runtime; the document model, wire vocabulary, and command ops are the
-portable contract, and each platform realizes them natively.
+Scene documents, resources, and runtime commands travel from Dart to native code as `PluginMutation` bytes with zero Flutter method channels.
 
-## Usage
+## Quick start
+
+1. Add `dart3d` to your app's `pubspec.yaml` and run `dn pub get`.
+
+```yaml
+dependencies:
+	dartnative: ^1.0.0
+	dart3d: ^0.1.0
+	vector_math: ^2.1.4
+```
+
+2. Register plugins in `main()` before calling `runApp`. Optional Android backend selection must run before the first `SceneView` mounts.
 
 ```dart
 import 'package:dart3d/dart3d.dart';
+import 'package:dartnative/dartnative.dart';
+import 'package:vector_math/vector_math.dart';
 
-final controller = SceneController();
+import 'dartnative_plugin_registrant.dart';
 
-// In the widget tree:
-SceneView(controller: controller)
-
-// Load a document built with the upstream spec types:
-controller.loadDocument(mySceneDocument);
+void main() {
+	DartNativePluginRegistrant.registerAll();
+	Dart3d.setAndroidBackend(AndroidBackend.auto);
+	runApp(const MyApp());
+}
 ```
 
-`SceneDocument`, `NodeSpec`, `ComponentSpec`, resource specs, and the
-`.fscene` JSON codecs are the upstream `package:scene` types — dart3d
-re-exports them, so a document authored for any conforming reader loads
-here unchanged. `readFsceneb` (in `dart3d.dart`) loads the binary
-`.fsceneb` container directly — FSCB header, `JSON`/`BLOB`/`GZBL`
-chunks — decoded in-app without `package:archive` (the DartNative SDK
-shadows it, so upstream's `fsceneb.dart` can't compile here; the local
-reader uses `dart:io` gzip instead). `SceneController` also exposes the
-runtime surface: `applyCommands` for the raw op stream, plus typed
-helpers (`addNode`, `updateNode`, `setBodyVelocity`,
-`selectMaterialVariant`, `renderTexture`, `updateViews`, physics
-queries, animation control).
+3. Mount `SceneView` inside a sized parent and load a `SceneDocument` through `SceneController`.
 
-dart3d adds a few document extensions upstream's codec doesn't carry
-(a view `viewport`, W26 procedural shapes as geometry resources, and
-`featuresRequired` names such as `d3Instances`). Read and write
-`.fscene` text with `readFsceneWithExtensions` /
-`writeFsceneWithExtensions` (or `SceneController.loadFscene`) to keep
-them; plain upstream `readFscene`/`writeFscene` drops or refuses them.
+```dart
+class MyApp extends StatefulWidget {
+	const MyApp({super.key});
 
-See `example/` for a live feature harness that exercises the surface.
+	@override
+	State<MyApp> createState() => _MyAppState();
+}
 
-## Verification status
+class _MyAppState extends State<MyApp> {
+	final _controller = SceneController();
 
-Everything below is implemented and covered by Dart unit/wire-contract
-tests, but live device evidence is uneven. W21 and W30 have recorded
-device runs; W15's was taken before its last fix round; W16, W18,
-W22–W26, and W29 have none recorded yet. Known open defects are
-tracked in `../docs/program-audit-2026-09-28.md` §3. One of them
-matters for anything shadow-related: Android directional shadows are
-currently inert.
+	@override
+	void initState() {
+		super.initState();
+		final doc = SceneDocument();
+		final geo = doc.addResource(
+			GeometryResource(
+				doc.newId(),
+				procedural: CuboidGeometrySpec(extents: Vector3.all(1.2)),
+			),
+		);
+		final mat = doc.addResource(
+			MaterialResource(
+				doc.newId(),
+				type: 'pbr',
+				properties: {
+					'baseColor': const ColorValue(0.25, 0.72, 0.95, 1.0),
+					'roughness': const DoubleValue(0.35),
+					'metallic': const DoubleValue(0.15),
+				},
+			),
+		);
+		doc.createNode(
+			name: 'cube',
+			transform: TrsTransform(rotation: Quaternion.euler(0.35, 0.55, 0)),
+			components: [
+				ComponentSpec(
+					'mesh',
+					properties: {
+						'geometry': ResourceRefValue(geo.id),
+						'material': ResourceRefValue(mat.id),
+					},
+				),
+			],
+			root: true,
+		);
+		doc.createNode(
+			name: 'sun',
+			transform: TrsTransform(rotation: Quaternion.euler(-0.6, 0.5, 0)),
+			components: [
+				ComponentSpec(
+					'directionalLight',
+					properties: {
+						'intensity': const DoubleValue(3.0),
+						'castsShadow': const BoolValue(true),
+					},
+				),
+			],
+			root: true,
+		);
+		doc.createNode(
+			name: 'camera',
+			transform: TrsTransform(
+				translation: Vector3(0, 1.4, 4.0),
+				rotation: Quaternion.euler(0, -0.34, 0),
+			),
+			components: [
+				ComponentSpec(
+					'camera',
+					properties: {'fovY': const DoubleValue(0.85)},
+				),
+			],
+			root: true,
+		);
+		_controller.loadDocument(doc);
+	}
 
-## What's implemented
+	@override
+	void dispose() {
+		_controller.dispose();
+		super.dispose();
+	}
 
-- Document load + structural diffs (`addNode`/`removeNode`/`updateNode`,
-  `upsertResource`, `upsertPayload`, `updateStage`, payload-deferred
-  resources that realize on arrival).
-- `.fsceneb` binary scenes via `readFsceneb` — verified against the
-  `flutter_scene` importer's converted dice corpus (d4–d20, gzipped
-  `GZBL` chunks, `unskinned_soa_uv1_tangent` vertex payloads).
-- Multi-primitive meshes — upstream's `primitives` list emits a
-  per-primitive (geometry, material) pair: Android builds a
-  `RenderableManager` primitive per entry, iOS parks extras on
-  `d3prim:` child nodes; collider shapes and consumer rebinds cover
-  the whole primitive set.
-- Procedural and payload geometry, textured materials, texture
-  transforms, material variants, `enabled:false` components.
-- Cameras, lights (incl. `rectAreaLight`), environment/IBL, and the
-  `effects` post stack (bloom, AO, fog, DoF, color grading, exposure,
-  TAA — per-platform support in `docs/`).
-- Rigid bodies, colliders (incl. `concaveMesh`), joints, physics
-  events and queries, `ccdEnabled`, axis locks.
-- Skins, skeletal animation, morph targets, runtime `anim` ops.
-- Render textures + multi-view rendering: `renderTexture` resources
-  with `everyFrame`/`interval`/`manual` scheduling, the `render` and
-  `updateViews` ops, per-view camera/layerMask/order/AA/renderScale,
-  and material consumption via `{"rref":"rt:…"}`.
-- Particles: `particleEmitter` (billboard sprites — flipbook atlas,
-  alpha/additive, spherical/axisLocked/velocityStretched facing,
-  modules incl. curl turbulence, bursts, fixed-step sim) and
-  `meshParticleEmitter` (per-particle mesh pool). iOS maps onto
-  `SCNParticleSystem`; Android runs a Kotlin port of upstream's CPU
-  sim feeding a Filament vertex-expanded billboard batch — see
-  `../docs/particles-spec.md`.
-- Prefab instances and subtree streaming (W15):
-  `loadDocumentComposed` expands eager instances with upstream
-  `composeSceneAsync` before the manifest goes out. Lazy instances
-  arrive as placeholders that `loadSubtree`/`loadSubtreeAsync`/
-  `unloadSubtree` stream in and out. The natives never compose, so an
-  eager instance sent through plain `loadDocument` renders empty (and
-  `strictFeatures` refuses it).
-- Trails and LOD (W16): `trail` ribbons and `lod` level switching with
-  hysteresis. `blendRange` decodes but doesn't cross-fade, and LOD
-  selects against the primary view only.
-- glTF material extensions (W21/W22): KTX2 textures (iOS decodes only
-  non-supercompressed KTX2; BasisU logs a warning) and the
-  KHR_materials set, with per-platform drops listed in
-  `../docs/verification-matrix.md`. Neither platform renders
-  iridescence or diffuseTransmission. iOS also drops specular,
-  anisotropy, IOR, volume, and dispersion.
-- Physics events, queries, and joints (W23): contact/trigger events,
-  raycast/overlap/shape-cast queries, joint break events. Android
-  reports a single contact point per manifold, and sends contact events
-  from inside the physics step, before that step's transforms reach the
-  nodes. See
-  `../docs/joints-spec.md` for how joints map to native constraints.
-- Split-screen views and shadow breadth (W24): per-view `viewport`
-  rects (iOS realizes screen splits as sibling `SCNView`s, Android as
-  Filament viewports), directional-shadow options, and a
-  `shadowCatcher` material (live mode only, with no baked mode).
-- Stage effects (W25): a `.cube` LUT via asset path or payload chunk,
-  lift/gamma/gain, film grain, auto-exposure, SSR, lens flare, god
-  rays, chromatic aberration. Unsupported pieces log a declared
-  limit: on iOS SSR, GI, and god rays (and lift/gamma/gain currently
-  has no effect there); on Android CA, GI, god rays, and metering.
-- Expanded geometry and instancing (W26): `d3:procMesh` shapes
-  (cylinder, cone, capsule, disc, tube, ribbon, camera-facing
-  polyline/lineSegments/billboard, a real icosphere) and
-  `d3:instances`. Instancing is **CPU-baked** into one mesh on both
-  platforms (no hardware instancing, because Filament's Java binding
-  lacks `InstanceBuffer`). Tessellation, subdivision, instance, and
-  dash counts are capped (`lib/src/geometry/limits.dart`,
-  `../docs/triage/dart.md`).
-- Document layer (W29): `SceneController.serializeScene` (the live
-  graph, including runtime ops, as a `SceneDocument`), `.fscene`
-  version migration on load, and runtime `.glb`/`.gltf` import
-  (`loadGlb`/`loadGltf`). There is no `.fsceneb` writer.
-- Android Vulkan (W30): Filament's Vulkan backend with a GL fallback.
-  The example selects it with `--dart-define=DART3D_BACKEND=`, but
-  there is no plugin-level API yet, and a forced Vulkan request that
-  fails falls back to GL without telling you.
-- Android low-end devices differ in two ways, decided separately. A
-  device is low-end when its GPU is in a short list of fill-rate-bound
-  families (Mali-G31/G51/G52/G57, Mali-T and Mali-4xx, Adreno 3xx, 4xx,
-  50x, 51x and 61x, PowerVR GE8xxx; `DeviceTier.kt`), or when it has
-  under about 3 GB of memory. Only Mali-G52 and Mali-G57 are measured:
-  `../docs/artifacts/s0-tablet-frame-rate/` and
-  `../docs/artifacts/s0-three-device-baseline/`.
-  - Backend: `auto` resolves to OpenGL, whatever `quality` is. Only the
-    backend pref (`Dart3dSetBackend`, the example's `DART3D_BACKEND`)
-    overrides it.
-  - Pipeline: with no `SceneQuality` set, the view renders with
-    hard-edged shadows, FXAA in place of MSAA, and dynamic resolution
-    (down to half scale). Setting `quality` restores the tier's
-    pipeline; it does not change the backend. A `renderScale` authored
-    on a view entry, or a stage `renderScale` other than 1.0, stays
-    fixed.
-- Android frame timings: `adb shell setprop log.tag.dart3d.perf DEBUG`
-  makes each view log a `perf` line every 2 s (frame interval, GPU time,
-  physics and submit cost, median and p95) under the `dart3d` tag.
-- Android material packages. Filament materials are compiled ahead of
-  time, because compiling one on a phone takes 3–6 s. The plugin ships
-  its fixed set (lit and unlit in three blend modes, trail, shadow
-  catcher, particles) for OpenGL and Vulkan, so a scene of plain PBR
-  materials starts without compiling anything.
-  - A material that uses a `KHR_materials_*` extension needs its own
-    package (one per combination of extensions and bound textures). The
-    first time an install meets one, it is compiled in the background
-    (the base material shows meanwhile) and cached on the device; later
-    launches load it from the cache.
-  - To skip that first compile, ship the variants your app uses: run
-    `tool/bake_materials.sh <adb-serial> --package <your.app.id>
-    --app-assets <your app>/android/app/src/main/assets --wait 60` and
-    open the screens that show those materials during the wait. The
-    example ships the hero's clear-coat variant this way.
-  - Packages are named by a hash of their recipe and the Filament
-    version, so one built for other shaders or another Filament is never
-    loaded. After changing a recipe in `MaterialPackages.kt` or the
-    Filament pin, re-run the script; `ShippedMaterialsTest` fails until
-    the shipped set matches.
-  - `adb logcat -s dart3d | grep 'start +'` shows the cold-start
-    timeline in ms since process start; `tool/cold_start.sh
-    <adb-serial> [--fresh]` times several launches and prints the
-    medians. Measured in `../docs/artifacts/s0h-cold-start/`.
-- Feature-capability warnings: unrealized `featuresRequired`/
-  `featuresUsed` names log warnings, and `strictFeatures: true`
-  refuses them.
-
-## Platform deltas (documented)
-
-Where a native facility has no faithful counterpart, dart3d ships the
-closest approximation and logs once:
-
-- iOS screen-target views: one screen view with no `viewport` drives
-  the host `SCNView`'s `pointOfView`. Two or more screen views, or any
-  `viewport` rect, realize as sibling `SCNView`s over the host, one per
-  view (W24). iOS logs and skips directional cascades and contact
-  shadows.
-- Android `layerMask` uses the low 8 bits (Filament layer limit);
-  high bits warn.
-- `filterQuality` decodes and is retained but has no faithful native
-  knob on either platform.
-- `renderScale`: Android applies it via dynamic resolution; iOS via
-  `contentScaleFactor` (approximation). Render-texture dimensions are
-  authoritative and ignore it.
-- Physics contact points/impulses are approximated on Android; joints
-  map to the nearest native constraint per platform
-  (`docs/joints-spec.md`).
-- Particles (`docs/particles-spec.md`): iOS runs SceneKit's own
-  render-clock sim, so `seed`/`fixedStep`/`maxFrameTime`/
-  `maxParticles`/`bursts`/`turbulence`/`randomFlipX`/`aspectRatio`
-  decode but warn once (no `SCNParticleSystem` counterpart); Android
-  honors them all. `meshParticleEmitter` degrades to a sprite pass on
-  iOS and renders as a baked per-particle renderable pool on Android
-  — the Filament Java binding has no `InstanceBuffer`.
-
-Full detail lives in `docs/verification-matrix.md` and the per-
-workstream specs under `docs/`.
-
-## Scheduling + threading
-
-Scene/physics mutations only run inside each platform's pre-step
-window — iOS drains queued work at `renderer(_:updateAtTime:)`,
-Android at `stepFrame`'s top — because the solver and the in-flight
-render pass walk native state with no external lock. Two consequences
-worth knowing:
-
-- iOS decodes replacement documents **into the bound scene in place**
-  (reset to defaults first): SceneKit forbids mutating one scene
-  inside a rendering callback of another, so a fresh `SCNScene`
-  cannot be built inside the drain.
-- Payload-driven re-realizes **coalesce to one per drain** on both
-  platforms: a document's N payload chunks cost one decode, not N —
-  this is what keeps multi-chunk scenes (dozens of deferred geometry
-  buffers) from blocking the frame loop on load.
-
-Both behaviors are load-bearing; `docs/verification-matrix.md` (W21)
-has the failure modes they replaced.
-
-## Exploratory directions (deferred exclusions)
-
-Five upstream surface areas were deliberately excluded from the
-numbered workstream program. They are **deferred, not eternal** — the
-wire never blocks them, and each can be pulled back into a workstream:
-
-1. **Gaussian splats (`splat`)** — no SceneKit or Filament facility;
-   needs a dedicated decode→pack→sort→rasterize renderer on both
-   platforms plus an asset→bytes delivery path.
-2. **Audio engine backend on Android** — Filament has no audio; an
-   Oboe/AAudio mixer is host-app work. iOS `SCNAudioSource` support
-   can still land independently.
-3. **Widget slots** — upstream binds Flutter widgets to world-anchored
-   quads; needs a DartNative host bridge before the engine half
-   (texture-on-quad + input routing) matters.
-4. **Mesh particles on iOS** — landed as the documented delta:
-   `SCNParticleSystem` is sprite-only, so `meshParticleEmitter`
-   renders as an untextured sprite pass tinted by the material's
-   baseColor (W18). True mesh particles on iOS would need a custom
-   instanced-geometry path — still excluded.
-5. **`renderScale`/`filterQuality` fidelity** — partially folded into
-   W14: both decode per stage and per view, Android applies
-   `renderScale` via dynamic resolution and iOS approximates via
-   `contentScaleFactor`; `filterQuality` remains decode+retain only.
-   Full fidelity (temporal upscaling, sampler-quality mapping) is
-   open.
-
-## Development
-
-Run the example and tests through the DartNative toolchain (`dn`),
-which supplies the `dartnative_*` package resolution:
-
-```bash
-dn test          # package tests (test/): codecs, geometry, physics, …
-cd example
-dn test          # harness-level tests (assets, tool/, example lib)
-dn run           # the example app (hero → Dice / Showcase)
-dn run --dart-define=DART3D_SCENE=harness   # the verification harness
+	@override
+	Widget build(BuildContext context) {
+		return Scaffold(
+			body: SizedBox.expand(
+				child: SceneView(
+					controller: _controller,
+					backgroundColor: 0xFF0B1016,
+				),
+			),
+		);
+	}
+}
 ```
 
-Program docs live in `../docs/` — `dart3d-completion-program.md` for
-the workstream history, `extended-surface-program.md` for the W11+
-follow-on program, and `verification-matrix.md` for per-platform
-evidence.
+## Coordinate system and formats
+
+`dart3d` uses the `flutter_scene` 0.25 right-handed world convention.
+
+- `+X` points right.
+- `+Y` points up.
+- `+Z` points toward the viewer.
+- `-Z` points forward.
+
+Supported scene inputs:
+
+- `.fscene` format-6 JSON via `readFscene`, `readFsceneWithExtensions`, or `controller.loadFscene`.
+- `.fsceneb` binary containers (`FSCB` header with `JSON`, `BLOB`, and `GZBL` chunks) via `readFsceneb`.
+- Runtime `.glb` and `.gltf` import via `controller.loadGlb` and `controller.loadGltf`.
+
+## Runtime capabilities
+
+- **Scene graph and diffs.** Full loads (`loadDocument`, `loadDocumentComposed`) plus incremental ops (`addNode`, `updateNode`, `removeNode`, `upsertResource`, `upsertPayload`, `updateStage`, `updateViews`, `serializeScene`, lazy prefab streaming).
+- **Rendering and lighting.** PBR materials with KHR extensions, directional, point, spot, and rect-area lights, shadow maps with per-node `shadowCastingMode` and `renderOrder`, physical and gradient skies with IBL, perspective and 6-mode orthographic cameras, render textures, split views, and post-processing effects (bloom, AO, fog, DoF, color grading, TAA).
+- **Geometry and animation.** Procedural primitives (`d3:procMesh`), payload vertex/index buffers, instancing (`d3:instances`), multi-primitive meshes, skeletal skinning, morph targets, animation playback, trails, LOD, and sprite or mesh particles.
+- **Physics and interaction.** Rigid bodies, colliders (`box`, `sphere`, `capsule`, `cylinder`, `convexHull`, `triMesh`, `concaveMesh`, `heightField`, `compound`), joints, character controllers, physics events and queries, pure-Dart render-geometry raycasting (`raycastDocument`), and camera controllers (`OrbitCameraController`, `FlyCameraController`).
+- **Diagnostics.** Cross-platform surface debug views via `controller.setDebugView(SceneDebugView.normals | uv | depth | wireframe | none)` and per-view statistics (`SceneView(showsStatistics: true)`).
+
+## Android backend and quality tiers
+
+- Call `Dart3d.setAndroidBackend(AndroidBackend.auto | opengl | vulkan)` before mounting any `SceneView`.
+- `AndroidBackend.auto` selects Vulkan on standard-tier GPUs and OpenGL on entry-level GPUs (for example Mali-G52 or Mali-G57) or devices under 3 GB of RAM.
+- Pass `SceneQuality.low`, `SceneQuality.medium`, or `SceneQuality.high` to `SceneView(quality: ...)` to override the automatic pipeline preset.
+- Android ships precompiled Filament material packages for the fixed material set (lit, unlit, trail, shadow catcher, particles, sprites) for both OpenGL and Vulkan. KHR extension variants and the surface debug shader compile on first use and cache on device.
+
+## Platform notes
+
+- **iOS SceneKit limits.** `meshParticleEmitter` renders as a material-tinted sprite pass, and SceneKit skips directional cascades, contact shadows, SSR, GI, god rays, specular, anisotropy, IOR, volume, and dispersion lobes. KTX2 decoding supports non-supercompressed KTX2 textures.
+- **Android Filament limits.** Chromatic aberration, GI, god rays, and auto-exposure metering are skipped. Contact events report one point per manifold.
+- **Instancing.** `d3:instances` bakes transforms into a single mesh capped by `kD3MaxBakedVertices` (`1 << 20`) and `kD3MaxBakedInstances`.
+
+## Example app
+
+The `example/` directory holds a 3-tab DartNative app you can run with `dn run --release -d <device-id>`:
+
+- **Home.** Spinning 3D DartNative logo with bloom and quick navigation.
+- **Dice.** Interactive 3D physics dice table wired to `mythic_dice_parser` (`4d6-L`, `2d20-L`, `1d20+5`, `1d%`, custom expressions, roll history).
+- **Explorer.** Scene browser covering models, physics, lighting, 0.25 orthographic cameras, shadow casting modes, render order, and live surface debug views.
+
+## Bundled agent skill
+
+AI coding agents can load `skills/dart3d/SKILL.md` for concise API usage, coordinate conventions, and integration rules.
