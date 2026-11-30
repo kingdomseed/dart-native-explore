@@ -628,6 +628,16 @@ enum FsceneRealizer {
         /// texture `upsertResource` re-applies each binding.
         var textureConsumers: [UInt64: [TextureBinding]] = [:]
 
+        /// Texture id → sprite `SCNParticleSystem`s consuming it (#22).
+        var particleTextureConsumers: [UInt64: [SCNParticleSystem]] = [:]
+
+        /// Material id → mesh `SCNParticleSystem`s tinted by it (#22).
+        var meshParticleMaterialConsumers: [UInt64: [SCNParticleSystem]] = [:]
+
+        /// Node id → last decoded component dictionaries for gate-only
+        /// particle updates (#23).
+        var lastComponentsByNode: [UInt64: [[String: Any]]] = [:]
+
         /// Material id → geometries whose `.materials` reference it —
         /// a material `upsertResource` re-attaches the re-decoded
         /// material on each.
@@ -840,6 +850,9 @@ enum FsceneRealizer {
                                      payloadSpecs: payloadSpecs,
                                      instanceSpecs: instanceSpecs,
                                      textureConsumers: textureConsumers,
+                                     particleTextureConsumers: particleTextureConsumers,
+                                     meshParticleMaterialConsumers: meshParticleMaterialConsumers,
+                                     lastComponentsByNode: lastComponentsByNode,
                                      materialConsumers: materialConsumers,
                                      geometryConsumers: geometryConsumers,
                                      texturePayloadKeys: texturePayloadKeys,
@@ -2113,15 +2126,17 @@ enum FsceneRealizer {
                 d3Log("d3:procMesh node \(key): shape '\(shape)' failed")
                 return
             }
-            if let ref = d3Ref(p["material"]), let m = materials[ref] {
-                geometry.materials = [m]
-                recordShadowCatcherBinding(
-                    key: ref, node: node, geometry: geometry,
-                    material: m, materialIndex: 0,
-                    isSnapshotClone: false)
+            if let ref = d3Ref(p["material"]) {
                 let existing = materialConsumers[ref] ?? []
                 if !existing.contains(where: { $0 === geometry }) {
                     materialConsumers[ref] = existing + [geometry]
+                }
+                if let m = materials[ref] {
+                    geometry.materials = [m]
+                    recordShadowCatcherBinding(
+                        key: ref, node: node, geometry: geometry,
+                        material: m, materialIndex: 0,
+                        isSnapshotClone: false)
                 }
             }
             if let old = node.geometry, old !== geometry {
@@ -2379,32 +2394,28 @@ enum FsceneRealizer {
                 return
             }
             let geometry = GeometryFactory.makeGeometry(parts)
-            if let ref = d3Ref(p["material"]), let m = materials[ref] {
-                // A component `doubleSided` can't ride the shared
-                // material (every consumer would turn two-sided), so
-                // the node binds a clone — a snapshot: surgical
-                // updates to the source material after this bind
-                // don't propagate (the payload-geometry contract doc
-                // records the limitation).
-                let bound: SCNMaterial
-                var isSnapshotClone = false
-                if doubleSided && !m.isDoubleSided,
-                   let clone = m.copy() as? SCNMaterial {
-                    materialColorOwners[ref]?.copyFactor(to: clone)
-                    clone.isDoubleSided = true
-                    bound = clone
-                    isSnapshotClone = true
-                } else {
-                    bound = m
-                }
-                geometry.materials = [bound]
-                recordShadowCatcherBinding(
-                    key: ref, node: node, geometry: geometry,
-                    material: bound, materialIndex: 0,
-                    isSnapshotClone: isSnapshotClone)
+            if let ref = d3Ref(p["material"]) {
                 let existing = materialConsumers[ref] ?? []
                 if !existing.contains(where: { $0 === geometry }) {
                     materialConsumers[ref] = existing + [geometry]
+                }
+                if let m = materials[ref] {
+                    let bound: SCNMaterial
+                    var isSnapshotClone = false
+                    if doubleSided && !m.isDoubleSided,
+                       let clone = m.copy() as? SCNMaterial {
+                        materialColorOwners[ref]?.copyFactor(to: clone)
+                        clone.isDoubleSided = true
+                        bound = clone
+                        isSnapshotClone = true
+                    } else {
+                        bound = m
+                    }
+                    geometry.materials = [bound]
+                    recordShadowCatcherBinding(
+                        key: ref, node: node, geometry: geometry,
+                        material: bound, materialIndex: 0,
+                        isSnapshotClone: isSnapshotClone)
                 }
             } else if doubleSided {
                 // No material ref — the default material is shared, so
@@ -4195,6 +4206,7 @@ enum FsceneRealizer {
             colliderIndexByKey[key] = comps.firstIndex {
                 ($0 as? [String: Any])?["type"] as? String == "collider"
             }
+            lastComponentsByNode[key] = comps.compactMap { $0 as? [String: Any] }
             for (i, c) in comps.enumerated() {
                 decodeComponent(key: key, node: node, index: i, spec: c)
             }
@@ -6457,9 +6469,14 @@ enum FsceneRealizer {
                     "particleEmitter: 'aspectRatio' has no SceneKit "
                     + "counterpart — square sprites")
             }
-            if let texKey = d3Ref(props["texture"]),
-               let tex = textures[texKey]?.contents {
-                sys.particleImage = tex
+            if let texKey = d3Ref(props["texture"]) {
+                let existing = particleTextureConsumers[texKey] ?? []
+                if !existing.contains(where: { $0 === sys }) {
+                    particleTextureConsumers[texKey] = existing + [sys]
+                }
+                if let tex = textures[texKey]?.contents {
+                    sys.particleImage = tex
+                }
             }
             // Clamped before any product: two huge-but-valid Int dims
             // overflow `cols * rows` and trap. 4096 per axis is far past
@@ -6482,6 +6499,10 @@ enum FsceneRealizer {
             // and colorOverLife don't apply.
             if mesh {
                 if let matKey = d3Ref(props["material"]) {
+                    let existing = meshParticleMaterialConsumers[matKey] ?? []
+                    if !existing.contains(where: { $0 === sys }) {
+                        meshParticleMaterialConsumers[matKey] = existing + [sys]
+                    }
                     let mp = resourceDefs[matKey]?["properties"]
                         as? [String: Any]
                     if let c = d3Color(mp?["baseColor"]) {

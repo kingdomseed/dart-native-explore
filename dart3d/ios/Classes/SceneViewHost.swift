@@ -79,6 +79,15 @@ final class SceneViewHost: SCNView {
     private(set) var textureConsumers:
         [UInt64: [FsceneRealizer.TextureBinding]] = [:]
 
+    /// Texture id → sprite `SCNParticleSystem`s consuming it (#22).
+    private(set) var particleTextureConsumers: [UInt64: [SCNParticleSystem]] = [:]
+
+    /// Material id → mesh `SCNParticleSystem`s tinted by it (#22).
+    private(set) var meshParticleMaterialConsumers: [UInt64: [SCNParticleSystem]] = [:]
+
+    /// Node id → last decoded component dictionaries for gate-only particle updates (#23).
+    private var lastComponentsByNode: [UInt64: [[String: Any]]] = [:]
+
     /// Material id → geometries whose `.materials` reference it — a
     /// material upsert re-attaches the re-decoded instance.
     private(set) var materialConsumers: [UInt64: [SCNGeometry]] = [:]
@@ -2187,26 +2196,37 @@ final class SceneViewHost: SCNView {
             ctx.attachSkin(key, node)
         }
         if flags.contains("components") {
-            clearComponentState(key: key, node: node, ctx: ctx)
-            // The re-encoded spec carries the current `skin` member —
-            // refresh the binding so the rebuilt mesh's attachSkin
-            // reads it even when the diff didn't flag `skin`.
-            if let token = spec["skin"] as? String,
-               let skinKey = D3Wire.localIdKey(token) {
-                ctx.nodeSkinKeys[key] = skinKey
-            } else {
-                ctx.nodeSkinKeys.removeValue(forKey: key)
-            }
             let comps = spec["components"] as? [Any] ?? []
-            ctx.colliderIndexByKey[key] = comps.firstIndex {
-                ($0 as? [String: Any])?["type"] as? String == "collider"
+            let compDicts = comps.compactMap { $0 as? [String: Any] }
+            let liveSystems = node.particleSystems ?? []
+            if let prevComps = lastComponentsByNode[key],
+               let gates = Self.particleGateOnlyUpdates(prev: prevComps, next: compDicts),
+               gates.count == liveSystems.count {
+                for (i, gate) in gates.enumerated() {
+                    liveSystems[i].speedFactor = (gate.paused || !gate.enabled) ? 0 : 1
+                }
+                lastComponentsByNode[key] = compDicts
+                ctx.lastComponentsByNode[key] = compDicts
+            } else {
+                clearComponentState(key: key, node: node, ctx: ctx)
+                if let token = spec["skin"] as? String,
+                   let skinKey = D3Wire.localIdKey(token) {
+                    ctx.nodeSkinKeys[key] = skinKey
+                } else {
+                    ctx.nodeSkinKeys.removeValue(forKey: key)
+                }
+                ctx.colliderIndexByKey[key] = comps.firstIndex {
+                    ($0 as? [String: Any])?["type"] as? String == "collider"
+                }
+                for (i, c) in comps.enumerated() {
+                    ctx.decodeComponent(key: key, node: node, index: i, spec: c)
+                }
+                lastComponentsByNode[key] = compDicts
+                ctx.lastComponentsByNode[key] = compDicts
+                ctx.nodes[key] = node
+                ctx.decodePhysicsDeferred()
+                ctx.applyVariantComponents()
             }
-            for (i, c) in comps.enumerated() {
-                ctx.decodeComponent(key: key, node: node, index: i, spec: c)
-            }
-            ctx.nodes[key] = node
-            ctx.decodePhysicsDeferred()
-            ctx.applyVariantComponents()
         }
         for f in flags.subtracting(Self.nodeUpdateFlags) {
             logOnce("updateNode.flag.\(f)",
@@ -2230,6 +2250,46 @@ final class SceneViewHost: SCNView {
             restoreFallbackCamera()
         }
         retryPendingJoints()
+    }
+
+    /// Detects component updates that toggle only `paused` or `enabled` on
+    /// particle emitters so live `SCNParticleSystem` instances survive (#23).
+    private static func particleGateOnlyUpdates(
+        prev: [[String: Any]],
+        next: [[String: Any]]
+    ) -> [(paused: Bool, enabled: Bool)]? {
+        guard !prev.isEmpty, prev.count == next.count else { return nil }
+        var gates: [(paused: Bool, enabled: Bool)] = []
+        for i in 0..<prev.count {
+            let a = prev[i]
+            let b = next[i]
+            guard let typeA = a["type"] as? String,
+                  let typeB = b["type"] as? String,
+                  typeA == typeB else { return nil }
+            let propsA = a["properties"] as? [String: Any] ?? [:]
+            let propsB = b["properties"] as? [String: Any] ?? [:]
+            if typeA == "particleEmitter" || typeA == "meshParticleEmitter" {
+                var strippedA = propsA
+                var strippedB = propsB
+                strippedA.removeValue(forKey: "paused")
+                strippedA.removeValue(forKey: "enabled")
+                strippedB.removeValue(forKey: "paused")
+                strippedB.removeValue(forKey: "enabled")
+                guard NSDictionary(dictionary: strippedA).isEqual(to: strippedB) else {
+                    return nil
+                }
+                let paused = ((propsB["paused"] as? [String: Any])?["b"] as? Bool)
+                    ?? (propsB["paused"] as? Bool) ?? false
+                let enabled = ((propsB["enabled"] as? [String: Any])?["b"] as? Bool)
+                    ?? (propsB["enabled"] as? Bool) ?? true
+                gates.append((paused: paused, enabled: enabled))
+            } else {
+                guard NSDictionary(dictionary: propsA).isEqual(to: propsB) else {
+                    return nil
+                }
+            }
+        }
+        return gates.isEmpty ? nil : gates
     }
 
     /// Drops `node`'s realized component state ahead of a components
@@ -2263,6 +2323,12 @@ final class SceneViewHost: SCNView {
         // safely, then drop the whole set (a components re-decode
         // re-adds whatever the new spec carries).
         for ps in node.particleSystems ?? [] {
+            for tk in Array(ctx.particleTextureConsumers.keys) {
+                ctx.particleTextureConsumers[tk]?.removeAll { $0 === ps }
+            }
+            for mk in Array(ctx.meshParticleMaterialConsumers.keys) {
+                ctx.meshParticleMaterialConsumers[mk]?.removeAll { $0 === ps }
+            }
             retire(ps)
         }
         node.removeAllParticleSystems()
@@ -2425,6 +2491,9 @@ final class SceneViewHost: SCNView {
         materialsById = ctx.materials
         texturesById = ctx.textures
         textureConsumers = ctx.textureConsumers
+        particleTextureConsumers = ctx.particleTextureConsumers
+        meshParticleMaterialConsumers = ctx.meshParticleMaterialConsumers
+        lastComponentsByNode = ctx.lastComponentsByNode
         texturePayloadKeys = ctx.texturePayloadKeys
         variantComponents = ctx.variantComponents
         disabledComponents = ctx.disabledComponents
@@ -2691,6 +2760,9 @@ final class SceneViewHost: SCNView {
         ctx.cameraFovOwners = cameraFovOwners
         ctx.geometries = geometriesById
         ctx.textureConsumers = textureConsumers
+        ctx.particleTextureConsumers = particleTextureConsumers
+        ctx.meshParticleMaterialConsumers = meshParticleMaterialConsumers
+        ctx.lastComponentsByNode = lastComponentsByNode
         ctx.materialConsumers = materialConsumers
         ctx.shadowCatcherConfigurations = shadowCatcherConfigurationsById
         ctx.shadowCatcherBindings = shadowCatcherBindingsById
@@ -2809,6 +2881,9 @@ final class SceneViewHost: SCNView {
                                      materialKey: binding.materialKey,
                                      slot: binding.slot)
             }
+            for sys in particleTextureConsumers[key] ?? [] {
+                sys.particleImage = texturesById[key]?.contents
+            }
             textureConsumers = ctx.textureConsumers
         case "material":
             let old = ctx.materials[key]
@@ -2830,27 +2905,47 @@ final class SceneViewHost: SCNView {
             materialsById = ctx.materials
             textureConsumers = ctx.textureConsumers
             resourceDefs = ctx.resourceDefs
-            if let old, let new = materialsById[key] {
+            if let new = materialsById[key] {
                 let isCatcher = ctx.shadowCatcherConfigurations[key] != nil
-                if old.name == "d3.sprite" || new.name == "d3.sprite" {
-                    ctx.refreshVariantDefaults(key: key, material: new)
-                }
-                if wasCatcher || isCatcher {
-                    ctx.refreshVariantDefaults(
-                        key: key, material: new)
-                    if !wasCatcher && isCatcher {
-                        ctx.registerCurrentShadowCatcherConsumers(
-                            key: key, previousMaterial: old)
+                if let old {
+                    if old.name == "d3.sprite" || new.name == "d3.sprite" {
+                        ctx.refreshVariantDefaults(key: key, material: new)
                     }
-                    ctx.rebindShadowCatcherMaterial(key, to: new)
+                    if wasCatcher || isCatcher {
+                        ctx.refreshVariantDefaults(
+                            key: key, material: new)
+                        if !wasCatcher && isCatcher {
+                            ctx.registerCurrentShadowCatcherConsumers(
+                                key: key, previousMaterial: old)
+                        }
+                        ctx.rebindShadowCatcherMaterial(key, to: new)
+                    } else {
+                        for geo in materialConsumers[key] ?? [] {
+                            geo.materials = geo.materials.map {
+                                $0 === old ? new : $0
+                            }
+                        }
+                        ctx.refreshLiveCatcherMaterialReference(
+                            key, old: old, new: new)
+                    }
                 } else {
                     for geo in materialConsumers[key] ?? [] {
-                        geo.materials = geo.materials.map {
-                            $0 === old ? new : $0
+                        geo.materials = [new]
+                    }
+                    if isCatcher {
+                        ctx.rebindShadowCatcherMaterial(key, to: new)
+                    }
+                }
+                if let meshSystems = meshParticleMaterialConsumers[key],
+                   !meshSystems.isEmpty {
+                    let mp = r["properties"] as? [String: Any]
+                    let tint = ctx.d3Color(mp?["baseColor"])
+                        ?? (new.diffuse.contents as? UIColor)
+                    if let tint {
+                        for sys in meshSystems {
+                            sys.particleColor = tint
                         }
                     }
-                    ctx.refreshLiveCatcherMaterialReference(
-                        key, old: old, new: new)
                 }
             }
             if ctx.shadowCatcherConfigurations[key] == nil {
@@ -2997,6 +3092,9 @@ final class SceneViewHost: SCNView {
                 ctx.applyTextureSlot(binding.material,
                                      materialKey: binding.materialKey,
                                      slot: binding.slot)
+            }
+            for sys in particleTextureConsumers[key] ?? [] {
+                sys.particleImage = texturesById[key]?.contents
             }
             textureConsumers = ctx.textureConsumers
             updateContinuousRendering()
@@ -5179,6 +5277,9 @@ final class SceneViewHost: SCNView {
                     instanceSpecs: [UInt64: [String: Any]],
                     textureConsumers:
                         [UInt64: [FsceneRealizer.TextureBinding]],
+                    particleTextureConsumers: [UInt64: [SCNParticleSystem]],
+                    meshParticleMaterialConsumers: [UInt64: [SCNParticleSystem]],
+                    lastComponentsByNode: [UInt64: [[String: Any]]],
                     materialConsumers: [UInt64: [SCNGeometry]],
                     geometryConsumers: [UInt64: [SCNNode]],
                     texturePayloadKeys: [UInt64: UInt64],
@@ -5254,6 +5355,9 @@ final class SceneViewHost: SCNView {
             .merging(opPayloadSpecs) { _, op in op }
         instanceSpecs = resources.instanceSpecs
         textureConsumers = resources.textureConsumers
+        particleTextureConsumers = resources.particleTextureConsumers
+        meshParticleMaterialConsumers = resources.meshParticleMaterialConsumers
+        lastComponentsByNode = resources.lastComponentsByNode
         materialConsumers = resources.materialConsumers
         geometryConsumers = resources.geometryConsumers
         texturePayloadKeys = resources.texturePayloadKeys

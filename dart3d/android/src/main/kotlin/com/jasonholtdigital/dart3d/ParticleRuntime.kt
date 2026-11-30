@@ -57,6 +57,58 @@ import kotlin.math.sqrt
  *    upstream's `_hiddenTransform`).
  */
 
+/**
+ * Checks whether [next] differs from [prev] solely in the `paused` or
+ * `enabled` gate properties of `particleEmitter` / `meshParticleEmitter`
+ * components (#23). Returns the ordered `(paused, enabled)` pairs for each
+ * particle component when gate-only, or `null` when a full rebuild is needed.
+ */
+internal fun isParticleGateOnlyUpdate(
+    prev: List<JSONObject>,
+    next: List<JSONObject>,
+): List<Pair<Boolean, Boolean>>? {
+    if (prev.isEmpty() || prev.size != next.size) return null
+    val gates = ArrayList<Pair<Boolean, Boolean>>()
+    for (i in prev.indices) {
+        val a = prev[i]
+        val b = next[i]
+        val typeA = a.optString("type")
+        val typeB = b.optString("type")
+        if (typeA != typeB) return null
+        val propsA = a.optJSONObject("properties") ?: JSONObject()
+        val propsB = b.optJSONObject("properties") ?: JSONObject()
+        if (typeA == "particleEmitter" || typeA == "meshParticleEmitter") {
+            if (!jsonPropsEqualIgnoring(propsA, propsB, setOf("paused", "enabled"))) {
+                return null
+            }
+            val paused = propsB.optJSONObject("paused")?.optBoolean("b", false)
+                ?: propsB.optBoolean("paused", false)
+            val enabled = propsB.optJSONObject("enabled")?.optBoolean("b", true)
+                ?: propsB.optBoolean("enabled", true)
+            gates.add(paused to enabled)
+        } else {
+            if (propsA.toString() != propsB.toString()) return null
+        }
+    }
+    return if (gates.isEmpty()) null else gates
+}
+
+private fun jsonPropsEqualIgnoring(
+    a: JSONObject,
+    b: JSONObject,
+    ignored: Set<String>,
+): Boolean {
+    val keysA = HashSet<String>()
+    a.keys().forEach { if (it !in ignored) keysA.add(it) }
+    val keysB = HashSet<String>()
+    b.keys().forEach { if (it !in ignored) keysB.add(it) }
+    if (keysA != keysB) return false
+    for (k in keysA) {
+        if (a.opt(k)?.toString() != b.opt(k)?.toString()) return false
+    }
+    return true
+}
+
 // ---------------------------------------------------------------------------
 // Storage — the structure-of-arrays live set with swap-with-last kill.
 // ---------------------------------------------------------------------------
@@ -1218,6 +1270,7 @@ abstract class ParticleRuntime(
     val host: Dart3dView,
     val system: ParticleSystem,
     var paused: Boolean,
+    var enabled: Boolean = true,
 ) {
     /** Whether the runtime's entities are currently scene members. */
     var attached = false
@@ -1233,6 +1286,7 @@ abstract class ParticleRuntime(
         dt: Double, camPos: FloatArray, nodeWorld: FloatArray,
         camFwd: FloatArray? = null,
     ) {
+        if (!enabled) return
         if (camFwd != null) {
             camForward[0] = camFwd[0]; camForward[1] = camFwd[1]
             camForward[2] = camFwd[2]
