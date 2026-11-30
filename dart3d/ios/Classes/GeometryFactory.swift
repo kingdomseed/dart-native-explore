@@ -830,17 +830,20 @@ enum GeometryFactory {
                 let p0 = cp(seg - 1), p1 = cp(seg)
                 let p2 = cp(seg + 1), p3 = cp(seg + 2)
                 let s2 = s * s, s3 = s2 * s
-                return (p1 * 2 + (p2 - p0) * s +
-                    (p0 * 2 - p1 * 5 + p2 * 4 - p3) * s2 +
-                    (p1 * 3 - p0 - p2 * 3 + p3) * s3) * 0.5
+                let c0: SIMD3<Float> = p1 * 2
+                let c1: SIMD3<Float> = (p2 - p0) * s
+                let c2: SIMD3<Float> = (p0 * 2 - p1 * 5 + p2 * 4 - p3) * s2
+                let c3: SIMD3<Float> = (p1 * 3 - p0 - p2 * 3 + p3) * s3
+                return (c0 + c1 + c2 + c3) * 0.5
             },
             tangentAt: { t in
                 let (seg, s) = segmentOf(t)
                 let p0 = cp(seg - 1), p1 = cp(seg)
                 let p2 = cp(seg + 1), p3 = cp(seg + 2)
-                let d = ((p2 - p0) +
-                    (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (2 * s) +
-                    (p1 * 3 - p0 - p2 * 3 + p3) * (3 * s * s)) * 0.5
+                let c1: SIMD3<Float> = p2 - p0
+                let c2: SIMD3<Float> = (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (2 * s)
+                let c3: SIMD3<Float> = (p1 * 3 - p0 - p2 * 3 + p3) * (3 * s * s)
+                let d: SIMD3<Float> = (c1 + c2 + c3) * 0.5
                 return simd_length_squared(d) < 1e-12
                     ? SIMD3(1, 0, 0) : simd_normalize(d)
             },
