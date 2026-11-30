@@ -33,7 +33,7 @@ export 'src/particles.dart';
 export 'src/raycast.dart';
 export 'src/scene_model.dart';
 export 'src/scene_controller.dart'
-    show NodeTransform, SceneController, SceneTickListener;
+    show NodeTransform, SceneController, SceneDebugView, SceneTickListener;
 export 'src/scene_pointer.dart';
 export 'src/scene_view.dart' show SceneQuality, SceneView;
 export 'src/subtree_stream.dart';

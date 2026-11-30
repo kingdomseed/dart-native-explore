@@ -1626,6 +1626,8 @@ final class SceneViewHost: SCNView {
             applyRemoveAnimation(json)
         case "setMorphWeights":
             applySetMorphWeights(json)
+        case "setDebugView":
+            applySetDebugView(json)
         case "selectVariant":
             applySelectVariant(json)
         case "render":
@@ -4616,6 +4618,59 @@ final class SceneViewHost: SCNView {
         animLock.unlock()
     }
 
+    /// Surface debug view (`V6e`): saved original shader modifiers per material
+    /// so returning to `"none"` restores every material verbatim.
+    private var debugViewMode: String = "none"
+    private var savedDebugModifiers: [ObjectIdentifier: (SCNMaterial, [SCNShaderModifierEntryPoint: String]?)] = [:]
+
+    private func applySetDebugView(_ json: [String: Any]) {
+        let mode = (json["mode"] as? String) ?? "none"
+        debugViewMode = mode
+        if mode == "none" {
+            debugOptions = []
+            restoreDebugModifiers()
+            return
+        }
+        if mode == "wireframe" {
+            restoreDebugModifiers()
+            debugOptions = [.showWireframe]
+            return
+        }
+        debugOptions = []
+        let frag: String
+        switch mode {
+        case "normals":
+            frag = "_output.color = float4(normalize(_surface.normal) * 0.5 + 0.5, 1.0);"
+        case "uv":
+            frag = "_output.color = float4(fract(_surface.diffuseTexcoord), 0.0, 1.0);"
+        case "depth":
+            frag = "float d = clamp(1.0 - length(_surface.position) / 25.0, 0.0, 1.0); _output.color = float4(d, d, d, 1.0);"
+        default:
+            restoreDebugModifiers()
+            return
+        }
+        guard let root = scene?.rootNode else { return }
+        root.enumerateHierarchy { node, _ in
+            guard let mats = node.geometry?.materials else { return }
+            for m in mats {
+                let id = ObjectIdentifier(m)
+                if self.savedDebugModifiers[id] == nil {
+                    self.savedDebugModifiers[id] = (m, m.shaderModifiers)
+                }
+                var mods = self.savedDebugModifiers[id]?.1 ?? [:]
+                mods[.fragment] = frag
+                m.shaderModifiers = mods
+            }
+        }
+    }
+
+    private func restoreDebugModifiers() {
+        for (_, entry) in savedDebugModifiers {
+            entry.0.shaderModifiers = entry.1
+        }
+        savedDebugModifiers.removeAll()
+    }
+
     /// `{"op":"setMorphWeights","node":"<id>","weights":[f,…]}` —
     /// direct write: listed targets take the value, unlisted trailing
     /// targets keep theirs, excess entries are ignored.
@@ -5240,6 +5295,10 @@ final class SceneViewHost: SCNView {
         animTargets.removeAll()
         lastAnimTime = nil
         animLock.unlock()
+        savedDebugModifiers.removeAll()
+        if debugViewMode != "none" {
+            applySetDebugView(["mode": debugViewMode])
+        }
         deferredResourceIds = deferred
         dynamicBodyKeys = dynamicBodies
         quietTicks.removeAll()

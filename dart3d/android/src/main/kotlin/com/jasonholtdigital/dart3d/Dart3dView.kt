@@ -1130,6 +1130,70 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                 spriteMaterialBacking = it
             }
 
+    private var debugViewMaterialBacking: Material? = null
+    private var debugViewInstance: MaterialInstance? = null
+    private var debugViewMode: String = "none"
+    private val savedDebugMaterials = HashMap<Pair<Int, Int>, MaterialInstance>()
+
+    private fun ensureDebugViewInstance(): MaterialInstance? {
+        debugViewInstance?.let { return it }
+        return try {
+            val mat = debugViewMaterialBacking ?: loadFixed(
+                MaterialPackages.debugViewSpec(
+                    MaterialPackages.apiFor(engine.backend)
+                )
+            ).also { debugViewMaterialBacking = it }
+            mat.createInstance().also { debugViewInstance = it }
+        } catch (t: Throwable) {
+            Log.w(TAG, "debugView material unavailable", t)
+            null
+        }
+    }
+
+    private fun applySetDebugView(json: JSONObject) {
+        val mode = json.optString("mode", "none")
+        debugViewMode = mode
+        val rm = engine.renderableManager
+        if (mode == "none") {
+            for ((slot, orig) in savedDebugMaterials) {
+                val (entity, prim) = slot
+                if (rm.hasComponent(entity)) {
+                    rm.setMaterialInstanceAt(rm.getInstance(entity), prim, orig)
+                }
+            }
+            savedDebugMaterials.clear()
+            return
+        }
+        val modeNum = when (mode) {
+            "normals" -> 1f
+            "uv" -> 2f
+            "depth" -> 3f
+            "wireframe" -> 4f
+            else -> {
+                applySetDebugView(JSONObject().put("mode", "none"))
+                return
+            }
+        }
+        val dbgInst = ensureDebugViewInstance() ?: return
+        dbgInst.setParameter("debugMode", modeNum)
+        fun applyEntity(entity: Int) {
+            if (!rm.hasComponent(entity)) return
+            val ri = rm.getInstance(entity)
+            val primCount = rm.getPrimitiveCount(ri)
+            for (prim in 0 until primCount) {
+                val key = entity to prim
+                if (key !in savedDebugMaterials) {
+                    savedDebugMaterials[key] = rm.getMaterialInstanceAt(ri, prim)
+                }
+                rm.setMaterialInstanceAt(ri, prim, dbgInst)
+            }
+        }
+        for (rec in nodesById.values) {
+            applyEntity(rec.entity)
+            for (ie in rec.instanceEntities) applyEntity(ie)
+        }
+    }
+
     internal fun isSpriteMaterial(instance: MaterialInstance): Boolean =
         instance.material.nativeObject == spriteMaterialBacking?.nativeObject
 
@@ -1382,6 +1446,16 @@ class Dart3dView(context: Context) : FrameLayout(context) {
         skyEnvProgressiveStep = 3
         activeSkyEnvSpec = null
         pendingSkyEnvSpec = null
+    }
+
+    /**
+     * Invalidates any in-flight background progressive sky prefilter before
+     * a synchronous rebuild so stale background work cannot overwrite it (#63).
+     */
+    internal fun bumpSkyEnvGeneration() {
+        skyEnvGeneration.incrementAndGet()
+        readySkyEnvStep = null
+        skyBakeInFlight = false
     }
 
     internal fun clearStageSunLight() {
@@ -2363,6 +2437,11 @@ class Dart3dView(context: Context) : FrameLayout(context) {
             particleAlphaMaterial = null
             particleAdditiveMaterial = null
             spriteMaterialBacking?.let { engine.destroyMaterial(it) }
+            debugViewInstance?.let { engine.destroyMaterialInstance(it) }
+            debugViewMaterialBacking?.let { engine.destroyMaterial(it) }
+            debugViewInstance = null
+            debugViewMaterialBacking = null
+            savedDebugMaterials.clear()
             spriteMaterialBacking = null
             for ((_, m) in materialVariants) engine.destroyMaterial(m)
             materialVariants.clear()
@@ -2843,6 +2922,7 @@ class Dart3dView(context: Context) : FrameLayout(context) {
             "selectVariant" -> "variant:" + op.optString("node")
             "setMorphWeights" -> "morph:" + op.optString("node")
             "updateViews" -> "views"
+            "setDebugView" -> "debugView"
             else -> null
         }
 
@@ -2925,7 +3005,7 @@ class Dart3dView(context: Context) : FrameLayout(context) {
             // selection/weights for the same node, supersedes it).
             "upsertResource", "upsertSkin", "removeSkin",
             "upsertAnimation", "removeAnimation",
-            "selectVariant", "setMorphWeights", "updateViews" -> {
+            "selectVariant", "setMorphWeights", "updateViews", "setDebugView" -> {
                 val slot = replaySlotKey(json)
                 if (slot != null) {
                     surgicalJournal.removeAll { e ->
@@ -3170,6 +3250,7 @@ class Dart3dView(context: Context) : FrameLayout(context) {
             "upsertAnimation" -> applyUpsertAnimation(json)
             "removeAnimation" -> applyRemoveAnimation(json)
             "setMorphWeights" -> applySetMorphWeights(json)
+            "setDebugView" -> applySetDebugView(json)
             "render" -> applyRender(json)
             "updateViews" -> applyUpdateViews(json)
             "loadSubtree" -> applySubtree(json, loading = true)
@@ -4783,6 +4864,7 @@ class Dart3dView(context: Context) : FrameLayout(context) {
         // animations start clip-less and paused; nothing autoplays).
         animClips.clear()
         animTargets.clear()
+        savedDebugMaterials.clear()
 
         // Specs that arrived on `upsertPayload` ops rather than the
         // manifest — this rebuild's table is manifest-only, so they
@@ -4806,6 +4888,9 @@ class Dart3dView(context: Context) : FrameLayout(context) {
         // W14: build the decoded views against the fresh rt map —
         // empty keeps the single-view default path byte-identical.
         applyViews(views)
+        if (debugViewMode != "none") {
+            applySetDebugView(JSONObject().put("mode", debugViewMode))
+        }
 
         cameraNodeKey = cameraKey
         if (cameraProps != null) {

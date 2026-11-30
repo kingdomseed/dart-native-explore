@@ -132,7 +132,13 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
     '1' || 'true' => true,
     _ => false,
   };
+  SceneDebugView _debugView = SceneDebugView.none;
   bool _parityOrtho = false;
+
+  void _setDebugView(SceneDebugView view) {
+    setState(() => _debugView = view);
+    _controller.setDebugView(view);
+  }
 
   void _toggleParityProjection() {
     final scene = _scene;
@@ -1335,6 +1341,58 @@ class _ShowcaseScreenState extends State<ShowcaseScreen> {
                     ),
                     child: Text(_showStats ? 'On' : 'Off'),
                   ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'SURFACE DEBUG VIEW',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.0,
+                  color: Color(0xFF8B949E),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final entry in <(String, SceneDebugView)>[
+                    ('Off', SceneDebugView.none),
+                    ('Normals', SceneDebugView.normals),
+                    ('UV', SceneDebugView.uv),
+                    ('Depth', SceneDebugView.depth),
+                    ('Wireframe', SceneDebugView.wireframe),
+                  ])
+                    GestureDetector(
+                      onTap: () {
+                        _setDebugView(entry.$2);
+                        Navigator.pop(sheetContext);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _debugView == entry.$2
+                              ? const Color(0x33A1EA5A)
+                              : const Color(0xFF1A222B),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          entry.$1,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: _debugView == entry.$2
+                                ? const Color(0xFFA1EA5A)
+                                : const Color(0xFFEFF2F5),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
               if (isU1 || isW17 || _anims.isNotEmpty) ...[

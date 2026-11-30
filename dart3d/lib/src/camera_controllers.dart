@@ -207,8 +207,8 @@ class OrbitCameraController extends CameraController {
     super.far,
     Vector3? target,
     double distance = 5.0,
-    this.azimuth = 0.0,
-    this.elevation = 0.3,
+    double azimuth = 0.0,
+    double elevation = 0.3,
     this.minDistance = 0.1,
     this.maxDistance = 1000.0,
     double? minElevation,
@@ -224,11 +224,12 @@ class OrbitCameraController extends CameraController {
        maxElevation = maxElevation ?? (math.pi / 2 - 0.01),
        _target = (target ?? Vector3.zero()).clone() {
     _distance = distance.clamp(minDistance, maxDistance);
-    elevation = elevation.clamp(this.minElevation, this.maxElevation);
+    _azimuth = azimuth;
+    _elevation = elevation.clamp(this.minElevation, this.maxElevation);
     _desiredTarget = _target.clone();
     _desiredDistance = _distance;
-    _desiredAzimuth = azimuth;
-    _desiredElevation = elevation;
+    _desiredAzimuth = _azimuth;
+    _desiredElevation = _elevation;
     _syncCamera();
   }
 
@@ -278,15 +279,28 @@ class OrbitCameraController extends CameraController {
     _syncCamera();
   }
 
-  /// Current horizontal orbit angle in radians (`0` places camera at `-Z`
-  /// looking toward `+Z`).
-  double azimuth;
+  /// Current horizontal orbit angle in radians (`0` places camera at `+Z`
+  /// looking toward `-Z`). Setting this syncs damping target and camera pose.
+  double _azimuth = 0.0;
   late double _desiredAzimuth;
+  double get azimuth => _azimuth;
+  set azimuth(double value) {
+    _azimuth = value;
+    _desiredAzimuth = _azimuth;
+    _syncCamera();
+  }
 
   /// Current vertical elevation angle in radians (`0` level, `+pi/2` straight
-  /// down from `+Y`).
-  double elevation;
+  /// down from `+Y`). Setting this clamps to `[minElevation, maxElevation]`
+  /// and syncs damping target and camera pose.
+  double _elevation = 0.3;
   late double _desiredElevation;
+  double get elevation => _elevation;
+  set elevation(double value) {
+    _elevation = value.clamp(minElevation, maxElevation);
+    _desiredElevation = _elevation;
+    _syncCamera();
+  }
 
   /// Minimum allowed orbit distance.
   double minDistance;
@@ -339,8 +353,8 @@ class OrbitCameraController extends CameraController {
       maxElevation,
     );
     if (damping <= 0.0) {
-      azimuth = _desiredAzimuth;
-      elevation = _desiredElevation;
+      _azimuth = _desiredAzimuth;
+      _elevation = _desiredElevation;
       _syncCamera();
     }
   }
@@ -430,8 +444,8 @@ class OrbitCameraController extends CameraController {
       return;
     }
     if (damping <= 0.0) {
-      azimuth = _desiredAzimuth;
-      elevation = _desiredElevation;
+      _azimuth = _desiredAzimuth;
+      _elevation = _desiredElevation;
       _distance = _desiredDistance;
       _target.setFrom(_desiredTarget);
       _syncCamera();
@@ -441,8 +455,8 @@ class OrbitCameraController extends CameraController {
     // Frame-rate independent exponential smoothing matching upstream.
     final clampedDamping = damping.clamp(0.0, 0.999);
     final alpha = 1.0 - math.pow(clampedDamping, dt * 60.0).toDouble();
-    azimuth += (_desiredAzimuth - azimuth) * alpha;
-    elevation += (_desiredElevation - elevation) * alpha;
+    _azimuth += (_desiredAzimuth - _azimuth) * alpha;
+    _elevation += (_desiredElevation - _elevation) * alpha;
     _distance += (_desiredDistance - _distance) * alpha;
     Vector3.mix(_target, _desiredTarget, alpha, _target);
     _syncCamera();
