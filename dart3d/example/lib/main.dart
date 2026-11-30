@@ -1,4 +1,3 @@
-import 'dart:ffi';
 import 'dart:io';
 
 import 'package:dart3d/dart3d.dart';
@@ -16,20 +15,13 @@ void main() {
   runApp(const Dart3dExampleApp());
 }
 
-/// `--dart-define=DART3D_BACKEND=auto|opengl|vulkan` picks the Filament
-/// backend on Android. Forwarded to the JNI shim before any SceneView
-/// exists; the engine reads it once at construction.
 void _applyBackendDefine() {
-  if (!Platform.isAndroid) return;
-  final pref = switch (const String.fromEnvironment('DART3D_BACKEND')) {
-    'opengl' || 'gl' => 1,
-    'vulkan' => 2,
-    _ => 0,
+  final backend = switch (const String.fromEnvironment('DART3D_BACKEND')) {
+    'opengl' || 'gl' => AndroidBackend.opengl,
+    'vulkan' => AndroidBackend.vulkan,
+    _ => AndroidBackend.auto,
   };
-  DynamicLibrary.open('libdart3d_jni.so')
-      .lookupFunction<Void Function(Int32), void Function(int)>(
-        'Dart3dSetBackend',
-      )(pref);
+  Dart3d.setAndroidBackend(backend);
 }
 
 /// The dart3d example app: a clean 3-tab shell hosting:
