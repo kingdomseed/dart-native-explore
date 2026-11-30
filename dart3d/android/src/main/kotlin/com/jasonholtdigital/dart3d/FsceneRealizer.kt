@@ -737,6 +737,7 @@ object FsceneRealizer {
         // mesh) — destroyed with the node's component state.
         val particleRuntimes: MutableList<ParticleRuntime> =
             mutableListOf(),
+        var lastComponents: List<JSONObject> = emptyList(),
         // W11: the node's live morph weights — non-null only while a
         // renderable with a MorphTargetBuffer is attached. Written by
         // the `setMorphWeights` op and the animation sampler's
@@ -3118,11 +3119,15 @@ object FsceneRealizer {
             // streaming layer resolves it.
             rec.instanceSpec = spec.optJSONObject("instance")
             val comps = spec.optJSONArray("components")
+            val compList = ArrayList<JSONObject>()
             if (comps != null) {
                 for (i in 0 until comps.length()) {
-                    decodeComponent(key, rec, i, comps.opt(i))
+                    val item = comps.opt(i)
+                    if (item is JSONObject) compList.add(item)
+                    decodeComponent(key, rec, i, item)
                 }
             }
+            rec.lastComponents = compList
             nodes[key] = rec
             return rec
         }
@@ -5649,22 +5654,38 @@ object FsceneRealizer {
                 if ("components" !in flags) rebuildRenderable(key)
             }
             if ("components" in flags) {
-                teardownComponents(key, rec)
-                // The re-encoded spec carries the current `skin`
-                // member — refresh the binding so the rebuilt mesh's
-                // attach reads it even when the diff didn't flag
-                // `skin`.
-                val sk = spec.optString("skin").takeIf { it.isNotEmpty() }
-                    ?.let { D3Wire.localIdKey(it) }
-                if (sk != null) nodeSkinKeys[key] = sk
-                else nodeSkinKeys.remove(key)
+                val nextComps = ArrayList<JSONObject>()
                 spec.optJSONArray("components")?.let { comps ->
                     for (i in 0 until comps.length()) {
-                        decodeComponent(key, rec, i, comps.opt(i))
+                        (comps.opt(i) as? JSONObject)?.let { nextComps.add(it) }
                     }
                 }
-                decodeNodePhysics(key)
-                applyVariantComponents()
+                val gateUpdates = isParticleGateOnlyUpdate(rec.lastComponents, nextComps)
+                if (gateUpdates != null && gateUpdates.size == rec.particleRuntimes.size) {
+                    for (i in gateUpdates.indices) {
+                        val (paused, enabled) = gateUpdates[i]
+                        val rt = rec.particleRuntimes[i]
+                        rt.paused = paused
+                        rt.enabled = enabled
+                    }
+                    rec.lastComponents = nextComps
+                } else {
+                    teardownComponents(key, rec)
+                    // The re-encoded spec carries the current `skin`
+                    // member — refresh the binding so the rebuilt mesh's
+                    // attach reads it even when the diff didn't flag
+                    // `skin`.
+                    val sk = spec.optString("skin").takeIf { it.isNotEmpty() }
+                        ?.let { D3Wire.localIdKey(it) }
+                    if (sk != null) nodeSkinKeys[key] = sk
+                    else nodeSkinKeys.remove(key)
+                    for (i in nextComps.indices) {
+                        decodeComponent(key, rec, i, nextComps[i])
+                    }
+                    rec.lastComponents = nextComps
+                    decodeNodePhysics(key)
+                    applyVariantComponents()
+                }
             }
             if ("visible" in flags) {
                 rec.hidden = spec.has("visible") && !spec.getBoolean("visible")
