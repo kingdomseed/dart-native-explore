@@ -1130,68 +1130,10 @@ class Dart3dView(context: Context) : FrameLayout(context) {
                 spriteMaterialBacking = it
             }
 
-    private var debugViewMaterialBacking: Material? = null
-    private var debugViewInstance: MaterialInstance? = null
-    private var debugViewMode: String = "none"
-    private val savedDebugMaterials = HashMap<Pair<Int, Int>, MaterialInstance>()
-
-    private fun ensureDebugViewInstance(): MaterialInstance? {
-        debugViewInstance?.let { return it }
-        return try {
-            val mat = debugViewMaterialBacking ?: loadFixed(
-                MaterialPackages.debugViewSpec(
-                    MaterialPackages.apiFor(engine.backend)
-                )
-            ).also { debugViewMaterialBacking = it }
-            mat.createInstance().also { debugViewInstance = it }
-        } catch (t: Throwable) {
-            Log.w(TAG, "debugView material unavailable", t)
-            null
-        }
-    }
+    private val debugViewPass by lazy { DebugViewPass(engine, ::loadFixed) }
 
     private fun applySetDebugView(json: JSONObject) {
-        val mode = json.optString("mode", "none")
-        debugViewMode = mode
-        val rm = engine.renderableManager
-        if (mode == "none") {
-            for ((slot, orig) in savedDebugMaterials) {
-                val (entity, prim) = slot
-                if (rm.hasComponent(entity)) {
-                    rm.setMaterialInstanceAt(rm.getInstance(entity), prim, orig)
-                }
-            }
-            savedDebugMaterials.clear()
-            return
-        }
-        val modeNum = when (mode) {
-            "normals" -> 1f
-            "uv" -> 2f
-            "depth" -> 3f
-            "wireframe" -> 4f
-            else -> {
-                applySetDebugView(JSONObject().put("mode", "none"))
-                return
-            }
-        }
-        val dbgInst = ensureDebugViewInstance() ?: return
-        dbgInst.setParameter("debugMode", modeNum)
-        fun applyEntity(entity: Int) {
-            if (!rm.hasComponent(entity)) return
-            val ri = rm.getInstance(entity)
-            val primCount = rm.getPrimitiveCount(ri)
-            for (prim in 0 until primCount) {
-                val key = entity to prim
-                if (key !in savedDebugMaterials) {
-                    savedDebugMaterials[key] = rm.getMaterialInstanceAt(ri, prim)
-                }
-                rm.setMaterialInstanceAt(ri, prim, dbgInst)
-            }
-        }
-        for (rec in nodesById.values) {
-            applyEntity(rec.entity)
-            for (ie in rec.instanceEntities) applyEntity(ie)
-        }
+        debugViewPass.apply(json.optString("mode", "none"), nodesById.values)
     }
 
     internal fun isSpriteMaterial(instance: MaterialInstance): Boolean =
@@ -2437,11 +2379,7 @@ class Dart3dView(context: Context) : FrameLayout(context) {
             particleAlphaMaterial = null
             particleAdditiveMaterial = null
             spriteMaterialBacking?.let { engine.destroyMaterial(it) }
-            debugViewInstance?.let { engine.destroyMaterialInstance(it) }
-            debugViewMaterialBacking?.let { engine.destroyMaterial(it) }
-            debugViewInstance = null
-            debugViewMaterialBacking = null
-            savedDebugMaterials.clear()
+            debugViewPass.destroy()
             spriteMaterialBacking = null
             for ((_, m) in materialVariants) engine.destroyMaterial(m)
             materialVariants.clear()
@@ -4864,7 +4802,7 @@ class Dart3dView(context: Context) : FrameLayout(context) {
         // animations start clip-less and paused; nothing autoplays).
         animClips.clear()
         animTargets.clear()
-        savedDebugMaterials.clear()
+        debugViewPass.clearSaved()
 
         // Specs that arrived on `upsertPayload` ops rather than the
         // manifest — this rebuild's table is manifest-only, so they
@@ -4888,9 +4826,7 @@ class Dart3dView(context: Context) : FrameLayout(context) {
         // W14: build the decoded views against the fresh rt map —
         // empty keeps the single-view default path byte-identical.
         applyViews(views)
-        if (debugViewMode != "none") {
-            applySetDebugView(JSONObject().put("mode", debugViewMode))
-        }
+        debugViewPass.reapplyIfActive(nodesById.values)
 
         cameraNodeKey = cameraKey
         if (cameraProps != null) {
