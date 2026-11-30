@@ -423,8 +423,13 @@ void _testD3InstancesComponent({
     _ => const <Matrix4>[],
   };
   if (mats.isEmpty) return;
-  if (mats.length > kD3MaxBakedInstances) {
-    mats = mats.sublist(0, kD3MaxBakedInstances);
+  final budgetedCount = d3BakedInstanceCount(
+    mats.length,
+    meshBvh.positions.length ~/ 3,
+  );
+  if (budgetedCount <= 0) return;
+  if (mats.length > budgetedCount) {
+    mats = mats.sublist(0, budgetedCount);
   }
 
   late final Vector3 cameraPosition;
@@ -626,9 +631,13 @@ TriangleMeshBvh? _resolveGeometryBvh(
 }) {
   final proc = res.procedural;
   if (proc != null) {
+    final cached = _procMeshBvhCache[proc];
+    if (cached != null) return cached;
     final mesh = _buildUpstreamProceduralMesh(proc);
     if (mesh == null) return null;
-    return _bvhFromMeshData(mesh);
+    final built = _bvhFromMeshData(mesh);
+    _procMeshBvhCache[proc] = built;
+    return built;
   }
 
   final vtxId = res.vertices;
@@ -725,6 +734,37 @@ TriangleMeshBvh? _resolveExtensionResourceBvh(Map<String, Object?> extEntry) {
       props[k] = Vec2Value(
         Vector2((v[0] as num).toDouble(), (v[1] as num).toDouble()),
       );
+    } else if (v is List) {
+      final items = <PropertyValue>[];
+      for (final elem in v) {
+        if (elem is num) {
+          items.add(DoubleValue(elem.toDouble()));
+        } else if (elem is List && elem.length == 3 && elem.every((x) => x is num)) {
+          items.add(
+            Vec3Value(
+              Vector3(
+                (elem[0] as num).toDouble(),
+                (elem[1] as num).toDouble(),
+                (elem[2] as num).toDouble(),
+              ),
+            ),
+          );
+        } else if (elem is Map && elem['v3'] is List) {
+          final arr = elem['v3'] as List;
+          if (arr.length >= 3 && arr.take(3).every((x) => x is num)) {
+            items.add(
+              Vec3Value(
+                Vector3(
+                  (arr[0] as num).toDouble(),
+                  (arr[1] as num).toDouble(),
+                  (arr[2] as num).toDouble(),
+                ),
+              ),
+            );
+          }
+        }
+      }
+      if (items.isNotEmpty) props[k] = ListValue(items);
     }
   }
   return _resolveD3ProcShapeBvh(shape, props);
@@ -943,9 +983,33 @@ TriangleMeshBvh? _resolveD3ProcShapeBvh(
     case 'polyline':
       final p = pts();
       if (p.length >= 2) {
+        final widthsVal = props['widths'];
+        final widths = widthsVal is ListValue
+            ? [
+                for (final v in widthsVal.values)
+                  if (v is DoubleValue)
+                    v.value
+                  else if (v is IntValue)
+                    v.value.toDouble(),
+              ]
+            : null;
+        final dashesVal = props['dashes'];
+        final dashes = dashesVal is ListValue
+            ? [
+                for (final v in dashesVal.values)
+                  if (v is DoubleValue)
+                    v.value
+                  else if (v is IntValue)
+                    v.value.toDouble(),
+              ]
+            : null;
         mesh = buildPolyline(
           p,
           width: d('width', 1.0),
+          widths: (widths != null && widths.length == p.length) ? widths : null,
+          dashPattern: (dashes != null && dashes.length >= 2)
+              ? (dashes[0], dashes[1])
+              : null,
           closed: b('closed', false),
         );
       }

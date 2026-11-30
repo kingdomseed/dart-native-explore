@@ -55,6 +55,24 @@ final class NodeTransform {
 /// controller.setNodeTransforms([…]);          // per-frame writes
 /// ```
 ///
+/// Cross-platform surface debug visualization modes (`flutter_scene 0.25` V6e).
+enum SceneDebugView {
+  /// Standard PBR / unlit rendering.
+  none,
+
+  /// World-space surface normals mapped to RGB (`normal * 0.5 + 0.5`).
+  normals,
+
+  /// Primary texture coordinates (`fract(uv0)` in R/G).
+  uv,
+
+  /// Linearized distance from the active camera.
+  depth,
+
+  /// Native wireframe (iOS SceneKit) / geometric facet highlight (Android Filament).
+  wireframe,
+}
+
 /// Calls made before the native view exists are queued and flushed on
 /// attach, so `loadDocument` may be issued before the widget mounts.
 /// Structural edits go through [applyCommands]; per-frame transform writes
@@ -402,6 +420,19 @@ final class SceneController {
   /// decoded before any fold or dispatch. Runtime curve chunks can arrive
   /// separately; natives validate their joined curve before sampling it.
   ///
+  /// Active surface debug view mode (`SceneDebugView.none` by default).
+  SceneDebugView get debugView => _debugView;
+  SceneDebugView _debugView = SceneDebugView.none;
+
+  /// Switches the view's surface debug visualization mode (`none`, `normals`,
+  /// `uv`, `depth`, or `wireframe`).
+  void setDebugView(SceneDebugView view) {
+    _debugView = view;
+    applyCommands([
+      {'op': 'setDebugView', 'mode': view.name},
+    ]);
+  }
+
   /// The whole call reaches the native side as ONE mutation (a `batch`
   /// envelope when [ops] has more than one entry — see
   /// [D3Protocol.commandBatchBytes]), so every op applies within the

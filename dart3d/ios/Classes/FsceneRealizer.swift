@@ -7718,8 +7718,11 @@ enum FsceneRealizer {
             guard let skySource, let sunLightSpec,
                   let skyType = skySource["type"] as? String,
                   skyType == "physical" || skyType == "gradient" else {
-                host.stageSunLightNode?.removeFromParentNode()
-                host.stageSunLightNode = nil
+                if let old = host.stageSunLightNode {
+                    old.removeFromParentNode()
+                    host.retire(old)
+                    host.stageSunLightNode = nil
+                }
                 return
             }
             let sun = rawVec3(skySource["sunDirection"]) ?? [0.4, 0.5, 0.6]
@@ -7734,19 +7737,19 @@ enum FsceneRealizer {
             let sunIntensity: Double
             if skyType == "physical" {
                 let energy = plainDouble(skySource["energy"]) ?? 1.0
-                color = UIColor(red: 1.0, green: 0.98, blue: 0.95, alpha: 1.0)
+                color = Self.linearColor(1.0, 0.98, 0.95, 1.0)
                 sunIntensity = 3.0 * energy * intensityScale
             } else {
                 let sc = rawVec3(skySource["sunColor"]) ?? [3.0, 2.7, 2.2]
                 let peak = max(Double(sc[0]), max(Double(sc[1]), Double(sc[2])))
                 if peak > 0 {
-                    color = UIColor(
-                        red: CGFloat(Double(sc[0]) / peak),
-                        green: CGFloat(Double(sc[1]) / peak),
-                        blue: CGFloat(Double(sc[2]) / peak),
-                        alpha: 1.0)
+                    color = Self.linearColor(
+                        Double(sc[0]) / peak,
+                        Double(sc[1]) / peak,
+                        Double(sc[2]) / peak,
+                        1.0)
                 } else {
-                    color = UIColor.white
+                    color = Self.linearColor(1.0, 1.0, 1.0, 1.0)
                 }
                 sunIntensity = peak * intensityScale
             }

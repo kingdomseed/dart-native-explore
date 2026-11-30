@@ -6166,6 +6166,7 @@ object FsceneRealizer {
                         host.envReflectionCube = null
                     }
                     val targetStep = if (forceStep in 1..3) forceStep else 3
+                    host.bumpSkyEnvGeneration()
                     host.buildSkyEnvPrefilterStep(
                         spec, targetStep, updateSkyboxIfEnvSourced = false)
                     host.activeSkyEnvSpec = spec
@@ -6183,6 +6184,9 @@ object FsceneRealizer {
                     // queue for rate-limited 3-step progressive prefilter in
                     // stepFrame so the current frame updates only the skybox
                     // and directional sunLight (< 1.5 ms total).
+                    // Sync IndirectLight.intensity immediately so intensity-only
+                    // changes take effect on the current frame (#63).
+                    host.envIndirectLight?.intensity = intensity.toFloat()
                     if (sourceSig == host.skyEnvBakedSig &&
                         host.skyEnvProgressiveStep == 3) {
                         host.pendingSkyEnvSpec = null

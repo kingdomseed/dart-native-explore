@@ -307,6 +307,47 @@ internal object MaterialPackages {
 
     fun trailKey(api: MaterialBuilder.TargetApi): String = "trail|$api"
 
+    fun debugViewKey(api: MaterialBuilder.TargetApi): String = "debugView|$api"
+
+    fun debugViewSpec(api: MaterialBuilder.TargetApi): Spec =
+        Spec(debugViewKey(api),
+            MaterialRecipe()
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(api)
+                .name("d3_debug_view")
+                .shading(MaterialBuilder.Shading.UNLIT)
+                .doubleSided(true)
+                .require(MaterialBuilder.VertexAttribute.UV0)
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT, "debugMode")
+                .material(
+                    "void material(inout MaterialInputs material) {\n" +
+                        "    prepareMaterial(material);\n" +
+                        "    float mode = materialParams.debugMode;\n" +
+                        "    vec3 p = getWorldPosition();\n" +
+                        "    vec3 fn = normalize(cross(dFdx(p), dFdy(p)));\n" +
+                        "    vec3 col = vec3(1.0);\n" +
+                        "    if (mode < 1.5) {\n" +
+                        "        col = fn * 0.5 + 0.5;\n" +
+                        "    } else if (mode < 2.5) {\n" +
+                        "        col = vec3(fract(getUV0()), 0.0);\n" +
+                        "    } else if (mode < 3.5) {\n" +
+                        "        float d = clamp(1.0 - length(p - getWorldCameraPosition()) / 25.0, 0.0, 1.0);\n" +
+                        "        col = vec3(d);\n" +
+                        "    } else {\n" +
+                        "        float ndl = abs(dot(fn, normalize(getWorldCameraPosition() - p)));\n" +
+                        "        float edge = clamp(length(fwidth(fn)) * 2.5, 0.0, 1.0);\n" +
+                        "        col = mix(vec3(0.18, 0.24, 0.30) + vec3(0.35) * ndl, vec3(0.63, 0.92, 0.35), edge);\n" +
+                        "    }\n" +
+                        "    material.baseColor = vec4(col, 1.0);\n" +
+                        UNLIT_EXPOSURE +
+                        "}\n"))
+
+    fun debugViewPackage(api: MaterialBuilder.TargetApi): ByteArray =
+        cache.computeIfAbsent(debugViewKey(api)) {
+            compile(debugViewSpec(api))
+                ?: error("debugView material failed to compile for $api")
+        }
+
     /** Loads cached package bytes into [engine] (cheap; no compile). */
     fun load(engine: Engine, bytes: ByteArray): Material {
         val buf = ByteBuffer.allocateDirect(bytes.size)
