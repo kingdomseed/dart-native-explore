@@ -2,7 +2,7 @@
 // Mirrors the iOS surface in ios/Classes/.
 
 group 'com.jasonholtdigital.dart3d'
-version '0.1-SNAPSHOT'
+version '0.1.0'
 
 buildscript {
     repositories {

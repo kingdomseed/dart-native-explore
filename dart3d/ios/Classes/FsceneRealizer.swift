@@ -2218,20 +2218,33 @@ enum FsceneRealizer {
                 return nil
             }
             if payloadSpecs[ref]?.encoding == "bytes" {
-                return (0..<bytes.count / 4).map { i in
-                    SIMD4(Float(bytes[bytes.startIndex + i * 4]) / 255,
-                          Float(bytes[bytes.startIndex + i * 4 + 1]) / 255,
-                          Float(bytes[bytes.startIndex + i * 4 + 2]) / 255,
-                          Float(bytes[bytes.startIndex + i * 4 + 3]) / 255)
+                let n = bytes.count / 4
+                let base = bytes.startIndex
+                var out: [SIMD4<Float>] = []
+                out.reserveCapacity(n)
+                for i in 0..<n {
+                    let o = base + i * 4
+                    let r = Float(bytes[o]) / 255.0
+                    let g = Float(bytes[o + 1]) / 255.0
+                    let b = Float(bytes[o + 2]) / 255.0
+                    let a = Float(bytes[o + 3]) / 255.0
+                    out.append(SIMD4<Float>(r, g, b, a))
                 }
+                return out
             }
-            return (0..<bytes.count / 16).map { i in
-                SIMD4(
-                    D3Wire.f32LE(bytes, bytes.startIndex + i * 16),
-                    D3Wire.f32LE(bytes, bytes.startIndex + i * 16 + 4),
-                    D3Wire.f32LE(bytes, bytes.startIndex + i * 16 + 8),
-                    D3Wire.f32LE(bytes, bytes.startIndex + i * 16 + 12))
+            let n = bytes.count / 16
+            let base = bytes.startIndex
+            var out: [SIMD4<Float>] = []
+            out.reserveCapacity(n)
+            for i in 0..<n {
+                let o = base + i * 16
+                let r = D3Wire.f32LE(bytes, o)
+                let g = D3Wire.f32LE(bytes, o + 4)
+                let b = D3Wire.f32LE(bytes, o + 8)
+                let a = D3Wire.f32LE(bytes, o + 12)
+                out.append(SIMD4<Float>(r, g, b, a))
             }
+            return out
         }
 
         /**

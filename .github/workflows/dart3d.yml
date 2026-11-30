@@ -73,3 +73,47 @@ jobs:
         run: |
           printf 'sdk.dir=%s\ndn.sdk=%s\n' "$ANDROID_HOME" "$HOME/zero" > local.properties
           gradle "-Dorg.gradle.java.home=$JAVA_HOME" :dart3d:testReleaseUnitTest
+
+  plugin-build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install DartNative SDK
+        run: |
+          curl -fsSL https://cdn.dartnative.com/install.sh | sh
+          echo "$HOME/zero/bin" >> "$GITHUB_PATH"
+          echo "engine=$(cat "$HOME/zero/bin/internal/engine.version")" >> "$GITHUB_OUTPUT"
+        id: sdk
+      - name: Cache DartNative engine artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/zero/bin/cache
+          key: dn-cache-${{ runner.os }}-${{ steps.sdk.outputs.engine }}
+      - name: Finish the SDK update
+        run: dn upgrade
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Typecheck iOS Swift sources
+        run: |
+          swiftc -typecheck \
+            -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+            -target arm64-apple-ios15.0-simulator \
+            dart3d/ios/Classes/*.swift
+      - name: Build redistributable plugin artifact (iOS + Android)
+        working-directory: dart3d
+        env:
+          FLUTTER_STORAGE_BASE_URL: https://cdn.dartnative.com
+          JAVA_HOME: ${{ env.JAVA_HOME }}
+        run: |
+          dn config --jdk-dir "$JAVA_HOME"
+          if [ -d /Applications/Xcode_26.3.0.app/Contents/Developer ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.0.app/Contents/Developer
+          fi
+          dn plugin build --out "$PWD/dist"
+          ls -lh "$PWD/dist/"
+          TAR=$(ls "$PWD"/dist/*.tar.gz | grep -v -- '-source\.tar\.gz$' | head -n 1)
+          tar -tzf "$TAR" | grep -q '\.xcframework'
+          tar -tzf "$TAR" | grep -q '\.aar'
+          echo "Verified iOS .xcframework and Android .aar in $TAR"

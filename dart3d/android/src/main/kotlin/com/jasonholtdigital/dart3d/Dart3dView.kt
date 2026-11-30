@@ -5055,7 +5055,8 @@ class Dart3dView(context: Context) : FrameLayout(context) {
 
         // Advance + drop clips whose def was removed.
         for (key in ArrayList(animClips.keys)) {
-            val def = resources.animations[key] ?: run {
+            val def = resources.animations[key]
+            if (def == null) {
                 animClips.remove(key)
                 continue
             }
@@ -5186,7 +5187,8 @@ class Dart3dView(context: Context) : FrameLayout(context) {
         val rm = engine.renderableManager
         val stale = ArrayList<Long>()
         for ((nk, st) in animTargets) {
-            val rec = nodesById[nk] ?: run {
+            val rec = nodesById[nk]
+            if (rec == null) {
                 stale.add(nk)
                 continue
             }

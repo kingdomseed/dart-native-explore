@@ -5,7 +5,15 @@ description: >
   renderers — SceneKit on iOS, Filament + Jolt on Android — with
   scene updates delivered over PluginMutation bytes.
 version: 0.1.0
-publish_to: 'none'
+homepage: https://github.com/kingdomseed/dart-native-explore/tree/main/dart3d
+repository: https://github.com/kingdomseed/dart-native-explore
+issue_tracker: https://github.com/kingdomseed/dart-native-explore/issues
+topics:
+  - dartnative
+  - 3d
+  - scene
+  - graphics
+  - physics
 
 environment:
   sdk: ^3.9.0-0
