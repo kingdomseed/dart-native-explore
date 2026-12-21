@@ -1,13 +1,9 @@
 # dart-native-explore
 
-Dev environment for exploring **DartNative** (dartnative.com) — the commercial
-Flutter-API-compatible framework by Presence Network (NOT the abandoned
-`package:dart_native` bridge, NOT "Dart native" the platform/FFI toolkit).
-
-Goal: evaluate DartNative for a dice parser app + custom scene-layer plugin
-(3D dice rendering). Parser lives on the user's GitHub as an existing fork of
-`dart_dice_parser` (pure Dart, zero porting needed). Scene plugin must NOT be
-named `mythic_scene` or anything infringing on `flutter_scene` naming.
+`dart3d/` is a 3D scene plugin for **DartNative** (dartnative.com), the
+commercial Flutter-compatible framework from Presence Network. DartNative is
+not the abandoned `package:dart_native`, and not Dart's native/FFI tools. It
+runs on iOS and Android only.
 
 ## Environment
 
@@ -56,18 +52,6 @@ named `mythic_scene` or anything infringing on `flutter_scene` naming.
   — read those under `dartnative/docs/` (widgets.md, plugin_development.md,
   skia.md, etc.).
 
-## LLM tooling (what DartNative officially gives an agent)
-
-- `dart-native` skill — widget catalog + diffs + conventions; the doc says
-  pair with porting skill for app migration.
-- `dart-native-porting` skill — ordered playbook: pubspec swaps, main.dart
-  anatomy, per-file diffs, iOS project surgery.
-- `docs/plugin_development.md` — the view-plugin contract with copy-paste
-  Swift/Kotlin templates; `docs/plugin_async_callbacks.md` for native→Dart.
-- `tutorials/build_a_plugin` + `plugins/dartnative_share` — the canonical
-  open-source example plugin (FFI + @_cdecl + JNI + restart-safe callbacks).
-- dartpub.dev — plugin registry + docs hub (no llms.txt; docs mirror the repo).
-
 ## Devices
 
 - iPhone 17 Pro sim: `C24F3C6D-A3A9-4FB7-978E-36E67EF55354` (iOS 27.0,
@@ -114,7 +98,6 @@ named `mythic_scene` or anything infringing on `flutter_scene` naming.
   load). Before launching and before any
   `adb` input, confirm the foreground is
   `com.jasonholtdigital.dart3d_example` or the launcher.
-- Android emulators: Pixel_Tablet_API36, Tablet_WXGA_API30/36, TomeKeeper_Beta6_Smoke
 
 ## Android build recipe (dart3d example)
 
@@ -124,18 +107,5 @@ named `mythic_scene` or anything infringing on `flutter_scene` naming.
 - Engine artifacts: dn resolves the custom engine from
   `https://cdn.dartnative.com` — `dn run` injects it; a bare Gradle
   assemble needs `FLUTTER_STORAGE_BASE_URL=https://cdn.dartnative.com`.
-- Release is the tested path (`--release`); the SDK cache has no debug
-  Android engine artifacts.
+- Release is the tested path (`--release`).
 - Manual `adb install` hits the license gate — always launch via `dn run`.
-
-## Scene-layer findings (for the plugin work ahead)
-
-- No 3D plugin exists among the 34. flutter_scene/thermion CANNOT port
-  (they need Flutter's renderer, which Zero deleted).
-- Two viable scene paths: `dartnative_skia` `CanvasSurface` (GPU canvas,
-  SkSL shaders, Metal/Vulkan — fake-3D/raymarched dice, no native code) or a
-  custom view plugin hosting SceneKit SCNView on iOS / GLSurfaceView+Filament
-  on Android (real 3D + physics). Plugin contract: `docs/plugin_development.md`
-  (ViewType.claim → NativeElement → PluginMutation bytes → Swift @_cdecl
-  provider / Kotlin DNAndroidPluginProvider).
-- DartNative is iOS/Android only — no desktop, no web.
